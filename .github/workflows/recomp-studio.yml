@@ -1,0 +1,22 @@
+name: Recomp Studio (macOS app)
+
+on:
+  push:
+    paths: ["RecompStudio/**", ".github/workflows/recomp-studio.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15   # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app
+        working-directory: RecompStudio
+        run: ./build_app.sh
+      - name: Zip
+        working-directory: RecompStudio/build
+        run: ditto -c -k --keepParent "Recomp Studio.app" RecompStudio.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RecompStudio
+          path: RecompStudio/build/RecompStudio.zip
