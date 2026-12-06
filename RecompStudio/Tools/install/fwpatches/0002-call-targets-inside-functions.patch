@@ -1,0 +1,28 @@
+diff --git a/tools/recomp64.py b/tools/recomp64.py
+index 97f5a56..37d0ef8 100644
+--- a/tools/recomp64.py
++++ b/tools/recomp64.py
+@@ -1306,7 +1306,7 @@ class Translator:
+         def inside(a):
+             k = bisect.bisect_right(cov_lo, a) - 1
+             return k >= 0 and covered[k][0] <= a < covered[k][1]
+-        calls = set()
++        calls = set(); direct = set()
+         for s, (e, u) in pe.pdata.items():
+             o = s - pe.text_lo
+             for (a, sz, mn, opst) in lite.disasm_lite(code[o:e - pe.text_lo], s):
+@@ -1318,9 +1318,14 @@ class Translator:
+                     t = int(opst, 16)
+                     if mn == "call" or not (s <= t < e):   # tail jumps leaving the function
+                         calls.add(t)
++                    if mn == "call": direct.add(t)
+         for t in calls:
+             if pe.is_code(t) and (t in pe.pdata or not inside(t)):
+                 starts.add(t)
++        # a direct call into the middle of another .pdata range (hand-written asm, MinGW-built libraries, gcc
++        # outlined parts) is an entry point too: translated as its own function, the enclosing one keeps it inline
++        for t in direct - starts:
++            if pe.is_code(t) and inside(t): starts.add(t)
+         # setjmp continuations: longjmp (runtime) re-enters the guest at the instruction after `call setjmp`, so each
+         # such return address becomes a function of its own (the containing function also keeps that code inline).
+         # Byte scan: the import thunks (jmp [slot]) have no .pdata, so a per-function sweep would not see them.
