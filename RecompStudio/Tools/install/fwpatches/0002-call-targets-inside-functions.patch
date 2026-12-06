@@ -1,5 +1,5 @@
 diff --git a/tools/recomp64.py b/tools/recomp64.py
-index 97f5a56..37d0ef8 100644
+index 97f5a56..1430bf7 100644
 --- a/tools/recomp64.py
 +++ b/tools/recomp64.py
 @@ -1306,7 +1306,7 @@ class Translator:
@@ -7,7 +7,7 @@ index 97f5a56..37d0ef8 100644
              k = bisect.bisect_right(cov_lo, a) - 1
              return k >= 0 and covered[k][0] <= a < covered[k][1]
 -        calls = set()
-+        calls = set(); direct = set()
++        calls = set(); direct = set()   # direct: targets of `call rel32` anywhere in scanned code
          for s, (e, u) in pe.pdata.items():
              o = s - pe.text_lo
              for (a, sz, mn, opst) in lite.disasm_lite(code[o:e - pe.text_lo], s):
@@ -26,3 +26,25 @@ index 97f5a56..37d0ef8 100644
          # setjmp continuations: longjmp (runtime) re-enters the guest at the instruction after `call setjmp`, so each
          # such return address becomes a function of its own (the containing function also keeps that code inline).
          # Byte scan: the import thunks (jmp [slot]) have no .pdata, so a per-function sweep would not see them.
+@@ -1394,7 +1399,10 @@ class Translator:
+                         continue
+                     if opst.startswith("0x") and (mn == "call" or mn[0] == "j"):
+                         t = int(opst, 16)
+-                        if (mn == "call" or not (s0 <= t < hi)) and pe.is_code(t) and t not in starts \
++                        if mn == "call" and pe.is_code(t): direct.add(t)
++                        if mn == "call" and pe.is_code(t) and t not in starts:
++                            new.add(t)   # inside another function's range too (see above)
++                        elif (mn == "call" or not (s0 <= t < hi)) and pe.is_code(t) and t not in starts \
+                                 and (t in pe.pdata or not inside(t)):
+                             new.add(t)
+                         elif mn[0] == "j" and not (s0 <= t < hi) and pe.is_code(t) and t not in starts and inside(t) \
+@@ -1426,6 +1434,9 @@ class Translator:
+             for k in range(1, len(srt)):
+                 t = srt[k]
+                 if t in pe.pdata: s = t; continue
++                # a target of a direct call is real code even when straight-line decoding runs across it
++                # (a call over inline data, or into the middle of an instruction stream: Woof 0x1405e7e13)
++                if t in direct: s = t; continue
+                 a, ended, cases, table = s, False, False, None
+                 for (x, sz, mn, opst) in lite.disasm_lite(pe.read(s, t - s + 16), s):
+                     if x >= t: break
