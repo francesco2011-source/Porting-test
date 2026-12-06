@@ -1,26 +1,35 @@
 import Foundation
 import AppKit
 
+enum SidebarItem: Hashable { case setup, steam, project(String) }
+
 @MainActor
 final class Store: ObservableObject {
     @Published var projects: [Project] = []
-    @Published var currentID: String? {
-        didSet { UserDefaults.standard.set(currentID, forKey: "currentGame") }
+    @Published var selection: SidebarItem? {
+        didSet { if case .project(let id)? = selection { UserDefaults.standard.set(id, forKey: "currentGame") } }
     }
     @Published var error: String?
-    /// A dropped game that cannot be ported (shown with its report, no project made).
-    @Published var rejected: Analysis?
+    @Published var showNewGame = false
+    @Published var tab: ProjectTab = .build
+
+    /// The new-game sheet: the dropped game's analysis, before a project is made.
+    @Published var draft: Analysis?
     @Published var analyzing = false
+    private var draftDir: URL?
 
-    var current: Project? { projects.first { $0.id == currentID } }
-
-    init() { currentID = UserDefaults.standard.string(forKey: "currentGame") }
+    var current: Project? { if case .project(let id)? = selection { return project(id) }; return nil }
+    func project(_ id: String) -> Project? { projects.first { $0.id == id } }
 
     func reload() {
         Paths.ensureWorkspace()
         let dirs = (try? FileManager.default.contentsOfDirectory(at: Paths.projects, includingPropertiesForKeys: nil)) ?? []
         projects = dirs.compactMap { Project.load($0) }.sorted { $0.createdAt > $1.createdAt }
-        if current == nil { currentID = projects.first?.id }
+        if selection == nil {
+            if let id = UserDefaults.standard.string(forKey: "currentGame"), project(id) != nil { selection = .project(id) }
+            else { selection = projects.first.map { .project($0.id) } ?? .setup }
+        }
+        if case .project(let id)? = selection, project(id) == nil { selection = .setup }
     }
 
     func update(_ p: Project) {
@@ -30,10 +39,9 @@ final class Store: ObservableObject {
         } catch { self.error = "Salvataggio non riuscito: \(error.localizedDescription)" }
     }
 
-    /// Drop → analysis → project (when the game can be ported).
-    func addGame(_ url: URL, runner: Runner) async {
-        guard Paths.frameworkReady else { error = "Prima installa gli strumenti (riquadro 2)."; return }
-        rejected = nil
+    /// Step 1 of a new game: analyse what was dropped and show the report.
+    func analyze(_ url: URL, runner: Runner) async {
+        draft = nil
         analyzing = true
         defer { analyzing = false }
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("recompstudio-\(UUID().uuidString.prefix(8))")
@@ -41,27 +49,39 @@ final class Store: ObservableObject {
         let json = work.appendingPathComponent("analisi.json"), md = work.appendingPathComponent("fattibilita.md")
         Engine.sync()
         let st = await runner.run(Engine.analyzeCommand(url.path, deep: false, json: json, md: md), title: "Analisi del gioco")
-        guard st == 0, let a = Analysis.load(json) else { error = "Analisi non riuscita (vedi Dettagli)."; return }
-        guard a.kind == "win64" || a.kind == "mac32", let b = a.binary else { rejected = a; return }
+        guard st == 0, let a = Analysis.load(json) else { error = "Analisi non riuscita."; return }
+        draft = a
+        draftDir = work
+    }
+
+    /// Whether the analysed game can become a project.
+    var draftSupported: Bool {
+        guard let a = draft, a.kind == "win64" || a.kind == "mac32", let b = a.binary else { return false }
+        return BinaryInspector.inspect(URL(fileURLWithPath: b)).supported
+    }
+
+    /// Step 2: make the game folder from the analysed game.
+    func createFromDraft() {
+        guard let a = draft, let b = a.binary, draftSupported else { return }
         let bu = URL(fileURLWithPath: b)
-        let kind = BinaryInspector.inspect(bu)
-        guard kind.supported else { rejected = a; return }
         var p = Project()
-        p.derive(from: bu, kind: kind)
+        p.derive(from: bu, kind: BinaryInspector.inspect(bu))
         let g = (a.graphics ?? []).joined(separator: " ")
         if p.target == .win64 && g.contains("OpenGL") && !g.contains("Vulkan") { p.openGL = true }
-        if let existing = projects.first(where: { $0.appName == p.appName }) {
+        if let existing = project(p.appName) {
             // the same game again: refresh its report
             let rep = existing.folder.appendingPathComponent("Report")
             try? FileManager.default.createDirectory(at: rep, withIntermediateDirectories: true)
             for f in ["analisi.json", "fattibilita.md"] {
                 try? FileManager.default.removeItem(at: rep.appendingPathComponent(f))
-                try? FileManager.default.copyItem(at: work.appendingPathComponent(f), to: rep.appendingPathComponent(f))
+                if let d = draftDir { try? FileManager.default.copyItem(at: d.appendingPathComponent(f), to: rep.appendingPathComponent(f)) }
             }
-            currentID = existing.id
-            return
+            selection = .project(existing.id)
+        } else {
+            do { try create(p, analysisDir: draftDir) } catch { self.error = error.localizedDescription; return }
         }
-        do { try create(p, analysisDir: work) } catch { self.error = error.localizedDescription }
+        draft = nil
+        showNewGame = false
     }
 
     /// Create the game folder: Sorgente/ with Makefile, source and ./rs; Report/; the Claude package; git.
@@ -107,7 +127,7 @@ final class Store: ObservableObject {
             throw error
         }
         reload()
-        currentID = p.id
+        selection = .project(p.id)
     }
 
     func writeWrapper(_ p: Project) {
@@ -140,7 +160,7 @@ final class Store: ObservableObject {
     func delete(_ p: Project) {
         NSWorkspace.shared.recycle([p.folder]) { _, _ in
             Task { @MainActor in
-                if self.currentID == p.id { self.currentID = nil }
+                if self.current?.id == p.id { self.selection = .setup }
                 self.reload()
             }
         }

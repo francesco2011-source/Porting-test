@@ -25,6 +25,10 @@ final class ToolsModel: ObservableObject {
     }
 
     func check() async {
+        if Snapshot.active && Snapshot.screen != "setup" {
+            for r in reqs { results[r.id] = (true, r.detail) }
+            checked = true; return
+        }
         checking = true
         let list = reqs
         let out = await Task.detached { () -> [String: (ok: Bool, info: String)] in
@@ -45,58 +49,6 @@ final class ToolsModel: ObservableObject {
         await runner.runSteps(steps)
         installing = false
         await check()
-    }
-}
-
-struct ToolsCard: View {
-    @EnvironmentObject var runner: Runner
-    @ObservedObject var model: ToolsModel
-    let needsVulkan: Bool
-    @State private var showDetails = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            summary
-            DisclosureGroup("Dettagli", isExpanded: $showDetails) { details }
-                .font(.callout)
-        }
-        .onAppear { model.needsVulkan = needsVulkan }
-        .onChange(of: needsVulkan) { _, v in model.needsVulkan = v }
-    }
-
-    @ViewBuilder private var summary: some View {
-        let missing = model.missing(vulkan: needsVulkan)
-        let unsupported = missing.contains { $0.install == nil }
-        if model.installing {
-            ProgressBlock(note: "macOS può chiedere la password del Mac per alcune installazioni.")
-        } else if model.checked && !missing.isEmpty {
-            HStack {
-                Text(unsupported ? "Questo Mac non è supportato: serve un Mac con Apple Silicon."
-                                 : "Recomp Studio li installa per te. Ci vuole qualche minuto; macOS può chiedere la password.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("Installa") { Task { await model.install(runner, vulkan: needsVulkan) } }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(runner.isRunning || unsupported)
-            }
-        }
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(model.reqs) { r in
-                ToolRow(req: r, result: model.results[r.id]) {
-                    Task { await model.install(runner, vulkan: needsVulkan, only: r) }
-                }
-            }
-            HStack {
-                Button("Ricontrolla") { Task { await model.check() } }.controlSize(.small).disabled(model.checking)
-                Button("Aggiorna il framework") {
-                    Task { await runner.run("git -C \(sh(Paths.framework)) pull --ff-only", title: "Aggiornamento del framework") }
-                }.controlSize(.small).disabled(!Paths.frameworkReady || runner.isRunning)
-            }.padding(.top, 4)
-        }.padding(.top, 4)
     }
 }
 

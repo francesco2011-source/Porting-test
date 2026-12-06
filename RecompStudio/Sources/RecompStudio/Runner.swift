@@ -38,6 +38,14 @@ final class Runner: ObservableObject {
 
     func clear() { lines.removeAll() }
 
+    /// Screenshot mode only: show a build in progress without running one.
+    func demo(_ d: (title: String, stage: String, progress: Double)?) {
+        guard let d else { if process == nil { isRunning = false; progress = -1; stage = ""; startedAt = nil }; return }
+        isRunning = true; title = d.title; stage = d.stage; progress = d.progress
+        startedAt = Date().addingTimeInterval(-372)
+        for l in ["[gen] functions: 18342", "[gen] code_0041.c … code_0062.c", "cc -O2 -c gen/code_0410.c", "cc -O2 -c gen/code_0411.c", "cc -O2 -c gen/code_0412.c"] { append(l) }
+    }
+
     func append(_ s: String, _ kind: Line.Kind = .out) {
         for l in s.split(separator: "\n", omittingEmptySubsequences: false) {
             if l.hasPrefix("@@progress ") {

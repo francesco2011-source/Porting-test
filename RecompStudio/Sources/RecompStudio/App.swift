@@ -4,15 +4,22 @@ import SwiftUI
 struct RecompStudioApp: App {
     @StateObject private var store = Store()
     @StateObject private var runner = Runner()
+    @StateObject private var tools = ToolsModel()
 
     var body: some Scene {
         Window("Recomp Studio", id: "main") {
-            MainView()
+            ContentView()
                 .environmentObject(store)
                 .environmentObject(runner)
-                .onAppear { Engine.sync(); store.reload() }
+                .environmentObject(tools)
+                .onAppear {
+                    Engine.sync()
+                    store.reload()
+                    if Snapshot.active { Snapshot.run(store: store, runner: runner, tools: tools) }
+                    else { Task { await tools.check() } }
+                }
         }
-        .defaultSize(width: 760, height: 820)
+        .defaultSize(width: 1100, height: 760)
 
         Settings {
             SettingsView()

@@ -23,15 +23,24 @@ jobs:
           touch ~/RecompStudio/Recomp-Framework/recomp.mk
           cp -R Tests/fixture/TestGame ~/RecompStudio/Giochi/
           (cd ~/RecompStudio/Giochi/TestGame/Sorgente && python3 "$GITHUB_WORKSPACE/RecompStudio/Tools/rs.py" package && ls ..)
-          "build/Recomp Studio.app/Contents/MacOS/RecompStudio" &
+          SNAP=$(mktemp -d)
+          RS_SNAPSHOT=$SNAP RS_SCREENS=setup,newgame,build,building,errors,claude,report \
+            "build/Recomp Studio.app/Contents/MacOS/RecompStudio" &
           PID=$!
-          sleep 15
-          screencapture -x build/screenshot.png || true
-          kill -0 $PID && echo "still running" && kill $PID
-          if [ -f build/screenshot.png ]; then
-            sips --resampleWidth 1100 build/screenshot.png --out build/shot-small.png >/dev/null
-            echo "SCREENSHOT-BEGIN"; base64 -i build/shot-small.png; echo "SCREENSHOT-END"
-          fi
+          for s in setup newgame build building errors claude report; do
+            for i in $(seq 1 120); do [ -f $SNAP/$s.ready ] && break; sleep 0.5; done
+            if [ -f $SNAP/$s.ready ]; then
+              read X Y W H < $SNAP/$s.ready
+              screencapture -x -R$X,$Y,$W,$H $SNAP/$s.png || true
+              sips --resampleWidth 1100 $SNAP/$s.png --out $SNAP/$s-small.png >/dev/null || cp $SNAP/$s.png $SNAP/$s-small.png
+              echo "SHOT-$s-BEGIN"; base64 -i $SNAP/$s-small.png; echo "SHOT-$s-END"
+            else
+              echo "no screen $s"
+            fi
+            touch $SNAP/$s.done
+          done
+          sleep 3
+          kill -0 $PID 2>/dev/null && kill $PID || true
       - name: Zip
         working-directory: RecompStudio/build
         run: ditto -c -k --keepParent "Recomp Studio.app" RecompStudio.zip
