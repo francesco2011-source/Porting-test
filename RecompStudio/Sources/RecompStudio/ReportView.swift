@@ -33,7 +33,7 @@ struct ReportView: View {
                         tag(analysis.kindLabel ?? analysis.kind)
                         if let e = analysis.engine { tag(e) }
                         ForEach(analysis.graphics ?? [], id: \.self) { tag($0) }
-                        if let mb = analysis.stats?.sizeMb { tag(String(format: "%.0f MB", mb)) }
+                        if let mb = analysis.stats?.sizeMb { tag(mb < 1 ? "< 1 MB" : String(format: "%.0f MB", mb)) }
                         if let f = analysis.stats?.functions, f > 0 { tag("\(f) funzioni") }
                     }
                 }

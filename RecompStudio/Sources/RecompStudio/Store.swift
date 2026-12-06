@@ -56,6 +56,7 @@ final class Store: ObservableObject {
 
     /// Whether the analysed game can become a project.
     var draftSupported: Bool {
+        if Snapshot.active { return draft != nil }   // screenshots: the sample game's file is not on the CI machine
         guard let a = draft, a.kind == "win64" || a.kind == "mac32", let b = a.binary else { return false }
         return BinaryInspector.inspect(URL(fileURLWithPath: b)).supported
     }

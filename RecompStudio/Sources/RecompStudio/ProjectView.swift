@@ -226,8 +226,8 @@ struct BuildTab: View {
                 Text(prettyTime(r.time)).font(.callout.monospacedDigit()).frame(width: 90, alignment: .leading)
                 Text(r.outcome).font(.callout)
                 Spacer()
-                if let f = r.fixed, f > 0 { Text("\(f) risolti").font(.caption).foregroundStyle(.green) }
-                if let n = r.new, n > 0 { Text("\(n) nuovi").font(.caption).foregroundStyle(.orange) }
+                if let f = r.fixed, f > 0 { Text(f == 1 ? "1 risolto" : "\(f) risolti").font(.caption).foregroundStyle(.green) }
+                if let n = r.new, n > 0 { Text(n == 1 ? "1 nuovo" : "\(n) nuovi").font(.caption).foregroundStyle(.orange) }
                 Text(String(format: "%.0f s", r.seconds)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }

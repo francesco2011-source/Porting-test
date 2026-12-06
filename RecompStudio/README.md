@@ -3,7 +3,7 @@
 Un'app per Mac Apple Silicon che usa [Recomp-Framework](https://github.com/NightSightProductions/Recomp-Framework)
 senza Terminale. Prende la tua copia di un gioco, la ricompila in un'app nativa con una barra di progresso, mette tutto
 in una cartella ordinata e prepara un pacchetto con cui Claude Code (app desktop) può sistemare bug e ottimizzare il
-gioco. L'impostazione si ispira al Builder di [Liberty Pro Max](https://github.com/Awis13/liberty-pro-max).
+gioco.
 
 ## Installazione
 
@@ -15,21 +15,29 @@ Per compilarla tu (servono gli strumenti per sviluppatori di Apple): `cd RecompS
 
 ## Come si usa
 
-Una sola finestra, cinque passaggi:
+![Il gioco](docs/screenshots/build.png)
 
-1. **Il tuo gioco** — trascina la cartella del gioco, il suo `.exe` o l'app Mac. Recomp Studio trova l'eseguibile
-   giusto e lo analizza: formato, motore, grafica (Vulkan e OpenGL sì, Direct3D no), DRM e protezioni, anti-cheat,
-   DLL del gioco, e quante funzioni Windows usate dal gioco esistono già nel runtime. Ne esce un **report di
-   fattibilità** con verdetto e punteggio.
-2. **Strumenti** — controlla cosa serve e lo installa con un clic (strumenti di Apple, Homebrew, Python, framework,
-   strumenti e SDK Vulkan). Quando serve, macOS chiede la password con la sua finestra.
-3. **Ricompilazione** — un pulsante, una barra di progresso con passaggio, percentuale e tempo rimanente: driver
-   Vulkan (solo la prima volta), traduzione del codice, compilazione ARM64, creazione dell'app.
-4. **Risultato** — *Gioca*, *Mostra nel Finder* e **Prova e raccogli i bug**: il gioco gira 45 secondi e
-   Recomp Studio registra crash, funzioni mancanti ed errori, spiegati in italiano, confrontandoli con la prova
-   precedente.
-5. **Pacchetto per Claude Code** — apri la cartella del gioco in Claude Code e scrivi «Leggi Claude/ATTIVITA.md e
-   inizia.» Claude corregge, ricompila e prova da solo (`./rs test`).
+A sinistra: **Configurazione** e i tuoi giochi. A destra la pagina del gioco, con una barra che dice a che punto sei
+(Analisi → Build ARM64 → Errori → Claude Code → Prova) e cinque schede.
+
+1. **Configurazione** — controlla cosa serve e lo installa con **Installa tutto** (strumenti di Apple, Homebrew,
+   Python, framework, strumenti e SDK Vulkan), con barra di progresso. Quando serve, macOS chiede la password.
+2. **Aggiungi gioco** (+) — trascina la cartella del gioco, il suo `.exe` o l'app Mac. Recomp Studio trova
+   l'eseguibile e mostra il **report di fattibilità**: verdetto, punteggio, grafica, protezioni, funzioni Windows già
+   supportate. Poi **Genera progetto**.
+3. **Compila** — un pulsante e una barra con passaggio, percentuale e tempo rimanente: driver Vulkan (solo la prima
+   volta), traduzione, compilazione ARM64, app nella cartella del gioco. Poi *Gioca* o **Prova e raccogli i bug**
+   (45 secondi di gioco, con confronto rispetto alla prova precedente).
+4. **Errori** — build e prove spiegate in italiano, con suggerimento e righe di log.
+5. **Claude Code** — apri la cartella del gioco in Claude Code Desktop e incolla «Leggi Claude/ATTIVITA.md e
+   inizia.» (il pulsante *Copia* la mette negli appunti). Claude corregge, ricompila e prova da solo; tu torni qui e
+   premi Compila.
+
+| | |
+|---|---|
+| ![Configurazione](docs/screenshots/setup.png) | ![Nuovo gioco](docs/screenshots/newgame.png) |
+| ![Compilazione in corso](docs/screenshots/building.png) | ![Errori](docs/screenshots/errors.png) |
+| ![Claude Code](docs/screenshots/claude.png) | ![Report](docs/screenshots/report.png) |
 
 ## La cartella del gioco
 
@@ -63,8 +71,11 @@ Windows richiede macOS 26.
 ```
 RecompStudio/
   Package.swift, build_app.sh, Resources/      app SwiftUI (macOS 14+), icona, Info.plist
-  Sources/RecompStudio/MainView.swift          la finestra: i cinque riquadri
-  Sources/RecompStudio/ToolsCard.swift         requisiti e installazione
+  Sources/RecompStudio/ContentView.swift       finestra e barra laterale
+  Sources/RecompStudio/SetupView.swift         Configurazione (Tools.swift: requisiti e installazione)
+  Sources/RecompStudio/NewGameSheet.swift      trascina → analisi → report → progetto
+  Sources/RecompStudio/ProjectView.swift       pagina del gioco: Compila, Errori, Claude Code, Report
+  Sources/RecompStudio/Snapshot.swift          modalità screenshot usata dalla CI
   Sources/RecompStudio/Store.swift             giochi, analisi, creazione della cartella
   Sources/RecompStudio/Runner.swift            comandi in background, barra di progresso
   Tools/rs_analyze.py                          analisi di fattibilità
