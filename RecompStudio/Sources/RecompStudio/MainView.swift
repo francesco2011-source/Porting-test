@@ -158,6 +158,7 @@ struct MainView: View {
                 Spacer()
                 Button(p.isBuilt ? "Ricompila" : "Ricompila \(p.name)") { runTool(p, "./rs build", .build) }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(runner.isRunning || !tools.ready(vulkan: p.needsVulkan))
             }

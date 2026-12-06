@@ -76,6 +76,7 @@ struct ToolsCard: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Installa") { Task { await model.install(runner, vulkan: needsVulkan) } }
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(runner.isRunning || unsupported)
             }
