@@ -1,0 +1,46 @@
+diff --git a/runtime/kernel32.c b/runtime/kernel32.c
+index b4b07f8..4bf7a48 100644
+--- a/runtime/kernel32.c
++++ b/runtime/kernel32.c
+@@ -458,7 +458,8 @@ const char *rt_guest_env(const char *name) {
+         for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) if (!strcasecmp(name, fixed[i].n)) return fixed[i].v;
+     }
+     if (rt_game.windows_env && !strcasecmp(name, "NUMBER_OF_PROCESSORS")) { static char nb[16]; snprintf(nb, sizeof nb, "%u", rt_ncpu()); return nb; }
+-    if (!strncasecmp(name, "DXVK_", 5) || !strncasecmp(name, "MESA_", 5) || !strncasecmp(name, "VKD3D_", 6)) return getenv(name);
++    if (!strncasecmp(name, "DXVK_", 5) || !strncasecmp(name, "MESA_", 5) || !strncasecmp(name, "VKD3D_", 6)
++        || !strncmp(name, "SDL_", 4)) return getenv(name);   // SDL hints (SDL_RENDER_DRIVER ...) for games that bundle SDL
+     return NULL;
+ }
+ // GetEnvironmentVariable(name, buffer, size): characters copied (without the null), or the size needed (with it)
+diff --git a/runtime/rt.c b/runtime/rt.c
+index b82147b..0579f27 100644
+--- a/runtime/rt.c
++++ b/runtime/rt.c
+@@ -38,6 +38,9 @@ void rt_log(const char *fmt, ...) {
+ static struct { gfn fn; const char *name; } hostfns[NHOST];
+ static int nhost;
+ static pthread_mutex_t host_mu = PTHREAD_MUTEX_INITIALIZER;
++// Imported variables (msvcrt.dll!_fmode ...): a game's shim can return the address of its own copy; 0 binds a function as usual.
++__attribute__((weak)) uint64_t rt_data_import(const char *name) { (void)name; return 0; }
++static uint64_t rt_bind(gfn f, const char *name) { uint64_t d = name ? rt_data_import(name) : 0; return d ? d : rt_host_fn(f, name); }
+ uint64_t rt_host_fn(gfn f, const char *name) {
+     pthread_mutex_lock(&host_mu);
+     for (int i = 0; i < nhost; i++) if (hostfns[i].fn == f) { pthread_mutex_unlock(&host_mu); return HOSTFN_BASE + 16ull * i; }
+@@ -264,7 +267,7 @@ void rt_load_image(const char *path) {
+     }
+     fclose(f);
+     // imports: every IAT slot points at the native implementation (or its "unimplemented" stub)
+-    for (int i = 0; i < ngimports; i++) wr64(gimports[i].slot, rt_host_fn(gimports[i].fn, gimports[i].name));
++    for (int i = 0; i < ngimports; i++) wr64(gimports[i].slot, rt_bind(gimports[i].fn, gimports[i].name));
+ }
+ 
+ // ---------------- translated DLLs ----------------
+@@ -305,7 +308,7 @@ int rt_load_module(const GModule *m, const char *host_path) {
+     }
+     fclose(f);
+     for (int i = 0; i < m->nrelocs; i++) wr64(m->relocs[i], rd64(m->relocs[i]) + (uint64_t)m->delta);   // rebased image
+-    for (int i = 0; i < m->nimports; i++) wr64(m->imports[i].slot, rt_host_fn(m->imports[i].fn, m->imports[i].name));
++    for (int i = 0; i < m->nimports; i++) wr64(m->imports[i].slot, rt_bind(m->imports[i].fn, m->imports[i].name));
+     rt_module_tls_attach(m);   // static TLS slot in every thread, before DllMain runs
+     module_loaded[idx] = 1;
+     rt_log("[rt] loaded %s at 0x%llx (%d functions)\n", m->name, (unsigned long long)m->base, m->nfuncs);

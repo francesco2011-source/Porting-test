@@ -16,7 +16,7 @@ section "report"; sed -n '1,200p' "$P/Report/fattibilita.md"
 section "build"
 cd "$P/Sorgente"
 T0=$(date +%s)
-timeout $((BUILD_MIN*60)) ./rs build 2>&1 | grep -v '^@@progress' | awk '{ if (length($0) > 400) print substr($0,1,400) "…"; else print }' | tail -400
+perl -e 'alarm shift; exec @ARGV' $((BUILD_MIN*60)) ./rs build 2>&1 | grep -v '^@@progress' | awk '{ if (length($0) > 400) print substr($0,1,400) "…"; else print }' | tail -400
 BS=${PIPESTATUS[0]}; T1=$(date +%s)
 echo "build: codice $BS in $(( (T1-T0)/60 )) min"
 

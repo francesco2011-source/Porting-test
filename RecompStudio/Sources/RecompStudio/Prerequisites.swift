@@ -57,6 +57,12 @@ enum Requirements {
             Requirement(id: "rosetta", title: "Rosetta 2", detail: "Solo per la verifica facoltativa delle istruzioni.", need: .optional,
                         check: { let r = Runner.capture("arch -x86_64 /usr/bin/true"); return (r.status == 0, r.status == 0 ? "installata" : "non installata") },
                         install: Engine.installCommand("rosetta")),
+            Requirement(id: "extractors", title: "7-Zip e innoextract", detail: "Facoltativi: aprono i giochi distribuiti come installer (setup.exe).", need: .optional,
+                        check: {
+                            let ok = Paths.exists("/opt/homebrew/bin/7zz") && Paths.exists("/opt/homebrew/bin/innoextract")
+                            return (ok, ok ? "installati" : "non installati")
+                        },
+                        install: Engine.installCommand("extractors")),
             Requirement(id: "openssl", title: "OpenSSL 3", detail: "Facoltativo: certificati per i giochi online.", need: .optional,
                         check: { let ok = Paths.exists("/opt/homebrew/opt/openssl@3/lib/libcrypto.a"); return (ok, ok ? "installato" : "non installato") },
                         install: Engine.installCommand("openssl")),

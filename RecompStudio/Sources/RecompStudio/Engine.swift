@@ -25,14 +25,16 @@ enum Engine {
             try? fm.removeItem(at: d)
             try? fm.copyItem(at: s, to: d)
         }
-        // install scripts (install/*.sh), run by the Configurazione page
-        let si = src.appendingPathComponent("install"), di = toolsDir.appendingPathComponent("install")
-        try? fm.createDirectory(at: di, withIntermediateDirectories: true)
-        for f in (try? fm.contentsOfDirectory(atPath: si.path)) ?? [] where f.hasSuffix(".sh") {
-            let s = si.appendingPathComponent(f), d = di.appendingPathComponent(f)
-            if fm.contentsEqual(atPath: s.path, andPath: d.path) { continue }
-            try? fm.removeItem(at: d)
-            try? fm.copyItem(at: s, to: d)
+        // install scripts (install/*.sh), run by the Configurazione page, and the framework patches they apply
+        for sub in ["install", "install/fwpatches"] {
+            let si = src.appendingPathComponent(sub), di = toolsDir.appendingPathComponent(sub)
+            try? fm.createDirectory(at: di, withIntermediateDirectories: true)
+            for f in (try? fm.contentsOfDirectory(atPath: si.path)) ?? [] where f.hasSuffix(".sh") || f.hasSuffix(".patch") {
+                let s = si.appendingPathComponent(f), d = di.appendingPathComponent(f)
+                if fm.contentsEqual(atPath: s.path, andPath: d.path) { continue }
+                try? fm.removeItem(at: d)
+                try? fm.copyItem(at: s, to: d)
+            }
         }
     }
 
@@ -45,6 +47,7 @@ enum Engine {
 
     static func analyzeCommand(_ path: String, binary: String? = nil, deep: Bool, json: URL, md: URL) -> String {
         var c = "\(sh(python)) \(sh(analyzeScript)) \(sh(path)) --framework \(sh(Paths.framework)) --json \(sh(json)) --md \(sh(md))"
+        c += " --extract-to \(sh(Paths.workspace.appendingPathComponent("Installer")))"   // setup programs are opened there
         if let binary { c += " --binary \(sh(binary))" }
         if deep { c += " --deep" }
         return c

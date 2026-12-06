@@ -8,7 +8,7 @@ usage: rs_analyze.py PATH --framework FW [--json OUT] [--md OUT] [--deep] [--bin
 
 Prints the report as JSON on stdout when --json is not given. Standard library only (capstone optional).
 """
-import glob, json, math, os, re, struct, subprocess, sys, time
+import glob, json, math, os, re, shutil, struct, subprocess, sys, time
 
 # ----------------------------------------------------------------------------------------------------------------
 # PE
@@ -180,22 +180,47 @@ class MachO:
 def cname(s):
     return re.sub(r"[^A-Za-z0-9_]", "_", s)
 
+MACRO_DEF = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)\(([^)]*)\)[ \t]*(.*?)$", re.M)
+
+def _expand(text, macros, depth=0):
+    """Expand the function-like macros in text (a small C preprocessor: enough for the runtime's I_ definitions)."""
+    if depth > 6: return text
+    names = [n for n in macros if n + "(" in text or n + " (" in text]
+    if not names: return text
+    pat = re.compile(r"\b(%s)\s*\(((?:[^()]|\([^()]*\))*)\)" % "|".join(map(re.escape, names)))
+    def sub(m):
+        params, body = macros[m.group(1)]
+        args = [x.strip() for x in m.group(2).split(",")] if m.group(2).strip() else []
+        if len(args) != len(params): return m.group(0)
+        out = body
+        for p, x in zip(params, args):
+            out = re.sub(r"(?<![\w])" + re.escape(p) + r"(?![\w])", lambda _: x, out)
+        out = re.sub(r"\s*##\s*", "", out)
+        return out
+    new = pat.sub(sub, text)
+    return new if new == text else _expand(new, macros, depth + 1)
+
 def implemented(runtime_dirs, object_globs=()):
+    """Names of the I_<dll>_dll_<name> functions the runtime defines, from its sources (macros expanded)."""
     defs = set()
+    files = []
     for rd in runtime_dirs:
-        for f in glob.glob(os.path.join(rd, "*.c")) + glob.glob(os.path.join(rd, "*.m")) + glob.glob(os.path.join(rd, "*.cpp")):
-            try: s = open(f, errors="ignore").read()
-            except OSError: continue
-            for m in re.finditer(r"\bvoid\s+(I_\w+)\s*\(\s*CPU", s): defs.add(m.group(1))
-            for m in re.finditer(r"#define\s+(\w+)\(([^)]*)\)\s+(?:static\s+)?void\s+(I_[\w#]+)\s*\(\s*CPU", s):
-                name, params, tpl = m.group(1), [p.strip() for p in m.group(2).split(",")], m.group(3)
-                for inv in re.finditer(r"(?m)^\s*" + re.escape(name) + r"\(([^)]*)\)", s):
-                    args = [a.strip() for a in inv.group(1).split(",")]
-                    if len(args) != len(params): continue
-                    r = tpl
-                    for p, a in zip(params, args):
-                        r = re.sub(r"\b" + re.escape(p) + r"\b", a, r)
-                    defs.add(r.replace("#", ""))
+        for ext in ("*.c", "*.m", "*.cpp", "*.h"):
+            files += glob.glob(os.path.join(rd, ext))
+    for f in files:
+        try: s = open(f, errors="ignore").read()
+        except OSError: continue
+        s = re.sub(r"\\\n", " ", s)   # line continuations
+        for m in re.finditer(r"\bvoid\s+(I_\w+)\s*\(\s*CPU", s): defs.add(m.group(1))
+        macros = {m.group(1): ([p.strip() for p in m.group(2).split(",") if p.strip()], m.group(3)) for m in MACRO_DEF.finditer(s)}
+        if not macros: continue
+        # macros that end up defining an I_ function
+        producing = {n for n, (ps, body) in macros.items() if "I_" in _expand(body, macros) or "void" in body}
+        if not producing: continue
+        callre = re.compile(r"\b(%s)\s*\(" % "|".join(map(re.escape, producing)))
+        for line in s.splitlines():
+            if line.lstrip().startswith("#") or not callre.search(line): continue
+            for m in re.finditer(r"\bvoid\s+(I_\w+)\s*\(\s*CPU", _expand(line, macros)): defs.add(m.group(1))
     # objects of an earlier build are exact
     for g in object_globs:
         objs = glob.glob(g)
@@ -248,6 +273,55 @@ def app_executable(app):
     p = os.path.join(app, "Contents", "MacOS", name)
     return p if os.path.exists(p) else None
 
+INSTALLER_MARKS = ((b"Nullsoft.NSIS", "NSIS"), (b"NullsoftInst", "NSIS"), (b"Inno Setup", "Inno Setup"),
+                   (b"InstallShield", "InstallShield"), (b"7zS.sfx", "7-Zip SFX"), (b";!@Install@!UTF-8!", "7-Zip SFX"))
+
+def installer_type(path):
+    """'NSIS', 'Inno Setup', ... when PATH is a setup program rather than the game; else None."""
+    if path.lower().endswith(".msi"): return "MSI"
+    try:
+        with open(path, "rb") as f:
+            head = f.read(1 << 20)
+            f.seek(max(0, os.path.getsize(path) - (4 << 20))); tail = f.read()
+    except OSError: return None
+    if head[:2] != b"MZ": return None
+    for mark, kind in INSTALLER_MARKS:
+        if mark in head or mark in tail: return kind
+    return None
+
+
+def extractors():
+    def which(n):
+        for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"):
+            if os.path.exists(os.path.join(d, n)): return os.path.join(d, n)
+        return shutil.which(n)
+    return which("7zz") or which("7z"), which("innoextract")
+
+
+def extract_installer(path, dest_root):
+    """Unpack a setup program into DEST_ROOT/<name> without running it. Returns (folder, None) or (None, message)."""
+    kind = installer_type(path)
+    seven, inno = extractors()
+    name = re.sub(r"[^A-Za-z0-9 ._-]", "", os.path.splitext(os.path.basename(path))[0]).strip() or "Gioco"
+    dest = os.path.join(dest_root, name)
+    if os.path.isdir(dest) and any(f.lower().endswith(".exe") for _, _, fs in os.walk(dest) for f in fs):
+        return dest, None
+    tools = ([("innoextract", [inno, "-s", "-d", dest, path])] if inno and kind == "Inno Setup" else []) + \
+            ([("7-Zip", [seven, "x", "-y", "-o" + dest, path])] if seven else []) + \
+            ([("innoextract", [inno, "-s", "-d", dest, path])] if inno and kind != "Inno Setup" else [])
+    if not tools:
+        return None, ("È un programma di installazione (%s). Installa «7-Zip e innoextract» dalla pagina Configurazione: "
+                      "Recomp Studio lo aprirà senza eseguirlo. Oppure installa il gioco e trascina la cartella installata." % kind)
+    print("@@progress -1.0000 Estrazione dell'installer (%s)" % kind, flush=True)
+    os.makedirs(dest, exist_ok=True)
+    for label, cmd in tools:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0 and any(f.lower().endswith(".exe") for _, _, fs in os.walk(dest) for f in fs):
+            print("Installer estratto con %s in %s" % (label, dest), flush=True)
+            return dest, None
+    return None, "Non sono riuscito ad aprire l'installer (%s): installa il gioco e trascina la cartella installata." % kind
+
+
 def candidates(path):
     """Executables under PATH, best first: [(path, kind, score, reason)]."""
     path = os.path.abspath(path.rstrip("/"))
@@ -279,6 +353,7 @@ def candidates(path):
         elif k == "mac32": score += 50; why.append("Mac Intel 32-bit")
         elif k == "win32": score += 10; why.append("Windows 32-bit")
         if SKIP.search(name): score -= 40; why.append("sembra uno strumento di supporto")
+        if installer_type(p): score -= 60; why.append("programma di installazione")
         stem = re.sub(r"[^a-z0-9]", "", os.path.splitext(name)[0])
         fstem = re.sub(r"[^a-z0-9]", "", folder)
         if stem and fstem and (stem in fstem or fstem in stem): score += 25; why.append("nome simile alla cartella")
@@ -405,7 +480,7 @@ def analyze_win64(exe, fw, deep):
     for marker, label in ENGINES:
         if folder_has(root, marker) or folder_has(os.path.dirname(exe), marker):
             engine = label; break
-    if engine is None and re.search(rb"UnrealEngine|UE4Game|UE5", pe.data[:min(len(pe.data), 64 << 20)]):
+    if engine is None and re.search(rb"UnrealEngine|UE4Game|/Script/Engine", pe.data[:min(len(pe.data), 64 << 20)]):
         engine = "Unreal Engine"
     r["engine"] = engine
     if engine == "Unity (Mono)":
@@ -431,6 +506,16 @@ def analyze_win64(exe, fw, deep):
     except Exception:
         mods, mod_problems = [], []
     mod_names = {m[0] + ".dll" for m in mods}
+    compat = set()
+    if impl:   # what Sorgente/compat.c will add (msvcrt of MinGW builds, imports by ordinal): see rs_compat.py
+        try:
+            import rs_compat
+            code, _ = rs_compat.generate([exe] + [m[1] for m in mods], fw, impl=impl)
+            compat = set(re.findall(r"^void (I_\w+)\(CPU", code, re.M)) | {
+                "I_msvcrt_dll_" + n for n in re.findall(r'!strcmp\(b, "(\w+)"\)', code)}
+            impl = impl | compat
+        except Exception as e:
+            print("compat: %s" % e, file=sys.stderr)
     dlls, missing, total, have = [], [], 0, 0
     def tally(imports, owner):
         nonlocal total, have
@@ -473,6 +558,12 @@ def analyze_win64(exe, fw, deep):
         if any(f.startswith("SDL_Vulkan_") for f in fs): graphics.append("Vulkan (tramite %s)" % d)
         elif any(f.startswith("SDL_GL_") for f in fs): graphics.append("OpenGL (tramite %s)" % d)
         elif any(f.startswith(("SDL_CreateRenderer", "SDL_CreateTexture")) for f in fs): graphics.append("SDL renderer 2D (tramite %s)" % d)
+    # SDL linked into the exe: its strings name every API (vulkan-1.dll, opengl32.dll, d3d11.dll ...), so the run-time
+    # guesses above mean nothing. Games like that (Woof, many ports) mostly draw with SDL's 2D renderer.
+    if not sdl and b"sdl_render_driver" in blob and b"sdl_video_" in blob:
+        graphics = [g for g in graphics if "caricato a run time" not in g]
+        if not graphics:
+            graphics.append("SDL renderer 2D (SDL incluso nell'exe)" if b"sdl_render_scale_quality" in blob or b"sdl_createrenderer" in blob else "OpenGL (SDL incluso nell'exe)")
     # graphics may come from another game DLL (an engine DLL that loads OpenGL or Vulkan at run time)
     for name, path, size in mods:
         if name.startswith("sdl"): continue
@@ -600,8 +691,26 @@ def score(r):
     for th, v, d in VERDICTS:
         if s >= th: return s, v, d
 
-def analyze(path, fw, deep=False, binary=None):
+def analyze(path, fw, deep=False, binary=None, extract_to=None):
     cands = candidates(path)
+    top = binary or (cands[0][0] if cands else None)
+    inst = installer_type(top) if top else None
+    if inst and not binary:
+        if extract_to:
+            folder, msg = extract_installer(top, extract_to)
+            if folder:
+                r = analyze(folder, fw, deep)
+                r["installer"] = dict(path=top, kind=inst)
+                return r
+        else:
+            msg = "È un programma di installazione (%s): installa il gioco e trascina la cartella installata." % inst
+        r0 = dict(input=os.path.abspath(path), binary=top, kind="installer", kind_label="Programma di installazione (%s)" % inst,
+                  candidates=[dict(path=p, kind=k, score=s, reason=w) for p, k, s, w in cands[:20]],
+                  factors=[factor("block", "È l'installer, non il gioco", msg, 100, "installer")])
+        r0["score"], r0["verdict"], r0["verdict_detail"] = 0, "Non fattibile", msg
+        r0.update(imports=dict(total=0, implemented=0, coverage=0, known_runtime_functions=0, dlls=[], missing=[], delay_loaded=[]),
+                  graphics=[], engine=None, stats={})
+        return r0
     r0 = dict(input=os.path.abspath(path), candidates=[dict(path=p, kind=k, score=s, reason=w) for p, k, s, w in cands[:20]])
     exe = binary or (cands[0][0] if cands else None)
     if not exe:
@@ -632,6 +741,7 @@ SEV_ICON = {"ok": "✅", "info": "ℹ️", "warn": "⚠️", "hard": "🟠", "bl
 
 def markdown(r):
     L = ["# Report di fattibilità", "", "- **Input:** `%s`" % r["input"]]
+    if r.get("installer"): L.append("- **Installer aperto:** `%s` (%s), senza eseguirlo" % (r["installer"]["path"], r["installer"]["kind"]))
     if r.get("binary"): L.append("- **Eseguibile analizzato:** `%s`" % r["binary"])
     L += ["- **Tipo:** %s" % r.get("kind_label", ""), "- **Motore:** %s" % (r.get("engine") or "non riconosciuto"),
           "- **Grafica:** %s" % (", ".join(r.get("graphics") or []) or "—"), "",
@@ -643,9 +753,14 @@ def markdown(r):
     if imp.get("total"):
         L += ["", "## Funzioni importate", "", "%d importate, %d implementate dal runtime (%.1f%%)." % (imp["total"], imp["implemented"], imp["coverage"])]
         if imp.get("dlls"):
-            L += ["", "| DLL | funzioni | mancanti | tipo |", "|---|---|---|---|"]
+            L += ["", "| importata da | DLL | funzioni | mancanti | tipo |", "|---|---|---|---|---|"]
             for d in imp["dlls"]:
-                L.append("| %s | %d | %d | %s |" % (d["name"], d["count"], d["missing"], "sistema" if d["system"] else ("del gioco" if d["bundled"] else "esterna")))
+                kind = "tradotta col gioco" if d.get("module") else "sistema" if d["system"] else ("del gioco" if d["bundled"] else "non trovata")
+                L.append("| %s | %s | %d | %d | %s |" % (d.get("owner", "exe"), d["name"], d["count"], d["missing"], kind))
+        if imp.get("modules"):
+            L += ["", "### DLL del gioco tradotte insieme all'exe", "", "| DLL | MB | funzioni | funzioni Windows mancanti |", "|---|---|---|---|"]
+            for m in imp["modules"]:
+                L.append("| %s | %.1f | %d | %d |" % (m["name"], m["size_mb"], m["functions"], m["missing"]))
         if imp.get("missing"):
             L += ["", "<details><summary>Funzioni mancanti (%d)</summary>" % len(imp["missing"]), "", "```"] + imp["missing"] + ["```", "</details>"]
     if r.get("entry_points"):
@@ -663,12 +778,12 @@ def main():
     def opt(flag):
         if flag in a:
             i = a.index(flag); v = a[i + 1]; del a[i:i + 2]; return v
-    fw, js, md, binary = opt("--framework"), opt("--json"), opt("--md"), opt("--binary")
+    fw, js, md, binary, ext = opt("--framework"), opt("--json"), opt("--md"), opt("--binary"), opt("--extract-to")
     deep = "--deep" in a
     if deep: a.remove("--deep")
     if not a:
         print(__doc__); sys.exit(2)
-    r = analyze(a[0], fw, deep, binary)
+    r = analyze(a[0], fw, deep, binary, extract_to=ext)
     if md:
         with open(md, "w") as f: f.write(markdown(r))
     if js:

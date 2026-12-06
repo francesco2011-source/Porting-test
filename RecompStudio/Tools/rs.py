@@ -138,6 +138,8 @@ def cmd_build(args):
     jobs = "-j%d" % max(2, os.cpu_count() or 4)
     log = os.path.join(LOGDIR, "build.log")
     write(log, "Build %s\n" % now())
+    msg = rs_project.regen(SRC, framework())   # Makefile and compat.c follow the settings and the framework's runtime
+    if msg: say(msg)
     if "--clean" in args:
         shutil.rmtree(os.path.join(SRC, "gen"), ignore_errors=True)
         for m in p.get("modules") or []: shutil.rmtree(os.path.join(SRC, m["dir"]), ignore_errors=True)
@@ -376,6 +378,11 @@ def package(p=None):
     top = [e for e in ((build or {}).get("errors", []) if not built_ok else (test or {}).get("errors", [])) if e["severity"] in ("blocker", "error", "warning")][:12]
     top_md = "\n".join("- **%s** · %s: `%s`%s" % (e["severity"], e["category"], e["title"], (" — " + e["where"]) if e["where"] else "") for e in top) or "- nessuno"
     verdict = "%s (%d/100)" % (analysis["verdict"], analysis["score"]) if analysis else "non calcolata"
+    mods = p.get("modules") or []
+    mods_md = ("\n- The game's own DLLs are translated with it as modules (Makefile `MODULE_RULES`, generated C in `Sorgente/gen_<name>/`, "
+               "rebased into the runtime's DLL range): " + ", ".join("`%s` at 0x%s" % (m["dll"], m["rebase"]) for m in mods) +
+               ". A DLL loaded at run time with LoadLibrary that is not listed must be added to `modules` in `Sorgente/.recompstudio.json` "
+               "(then `./rs regen`).") if mods else ""
 
     write(os.path.join(CLDIR, "ATTIVITA.md"), f"""# Attività per Claude Code
 
@@ -402,7 +409,7 @@ on macOS. **Talk to the user in Italian.** Start by reading `Claude/ATTIVITA.md`
 
 ## Current state
 - {state}
-- Feasibility: {verdict} (`Report/fattibilita.md`)
+- Feasibility: {verdict} (`Report/fattibilita.md`){mods_md}
 - Most important problems now (full list with explanations in `Errori/ERRORI.md`, raw data in `Errori/*.json`):
 {top_md}
 

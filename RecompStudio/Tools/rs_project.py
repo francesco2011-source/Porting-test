@@ -122,7 +122,7 @@ def makefile(p, fw):
              "APP_NAME    = %s" % p["appName"],
              "APP_DISPLAY = %s" % p["name"],
              "BUNDLE_ID   = %s" % p["bundleID"],
-             "GAME_SRC    = game.c",
+             "GAME_SRC    = game.c" + (" compat.c" if p.get("_compat") else ""),
              "NATIVE      = native.txt",
              "PATCHES     = patches.txt"]
         if p.get("openGL"): L.append("APP_FLAGS   = --no-vulkan")
@@ -243,10 +243,34 @@ def link_inputs(p, src):
             os.symlink(p["sourcePath"], dst)
 
 
+def write_compat(p, src, fw):
+    """compat.c (see rs_compat.py) for a win64 game; True when the game needs it. Lists what is still missing in it."""
+    path = os.path.join(src, "compat.c")
+    if p["target"] != "win64": return False
+    import rs_compat
+    bins = [p["sourcePath"]] + [os.path.join(os.path.dirname(p["sourcePath"]), m["dll"]) for m in p.get("modules") or []]
+    try: code, left = rs_compat.generate([b for b in bins if os.path.exists(b)], fw)
+    except Exception as e:
+        code, left = "", []
+        print("compat.c non generato: %s" % e)
+    if not code:
+        if os.path.exists(path): os.remove(path)
+        return False
+    if left:
+        code += "\n// Still missing (the runtime has no equivalent): " + ", ".join(left) + "\n"
+    old = open(path).read() if os.path.exists(path) else None
+    if old != code:
+        with open(path, "w") as f: f.write(code)
+    return True
+
+
 def regen(src, fw):
-    """Rewrite the Makefile and the managed block from the settings; returns a message or None."""
+    """Rewrite the Makefile, compat.c and the managed block from the settings; returns a message or None."""
     with open(os.path.join(src, META)) as f: p = json.load(f)
-    with open(os.path.join(src, "Makefile"), "w") as f: f.write(makefile(p, fw))
+    p["_compat"] = write_compat(p, src, fw)
+    mk, text = os.path.join(src, "Makefile"), makefile(p, fw)
+    if not os.path.exists(mk) or open(mk).read() != text:
+        with open(mk, "w") as f: f.write(text)
     sf = os.path.join(src, source_file(p))
     if os.path.exists(sf):
         old = open(sf).read()
@@ -354,7 +378,7 @@ def new(path, workspace, fw, name=None, analysis_dir=None, log=print):
     if analysis_dir and os.path.exists(os.path.join(analysis_dir, "analisi.json")):
         with open(os.path.join(analysis_dir, "analisi.json")) as f: a = json.load(f)
     else:
-        a = rs_analyze.analyze(path, fw)
+        a = rs_analyze.analyze(path, fw, extract_to=os.path.join(workspace, "Installer"))
     if a["kind"] not in ("win64", "mac32") or not a.get("binary"):
         raise RuntimeError("%s: %s" % (a.get("kind_label") or a["kind"], a.get("verdict_detail", "non supportato")))
     exe = a["binary"]
