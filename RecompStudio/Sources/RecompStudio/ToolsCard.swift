@@ -55,55 +55,85 @@ struct ToolsCard: View {
     @State private var showDetails = false
 
     var body: some View {
-        let missing = model.missing(vulkan: needsVulkan)
         VStack(alignment: .leading, spacing: 8) {
-            if model.installing {
-                ProgressBlock(note: "macOS può chiedere la password del Mac per alcune installazioni.")
-            } else if model.checked && !missing.isEmpty {
-                HStack {
-                    Text(missing.contains { $0.install == nil } ? "Questo Mac non è supportato: serve un Mac con Apple Silicon."
-                         : "Recomp Studio li installa per te. Ci vuole qualche minuto; macOS può chiedere la password.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Installa") { Task { await model.install(runner, vulkan: needsVulkan) } }
-                        .controlSize(.large)
-                        .disabled(runner.isRunning || missing.contains { $0.install == nil })
-                }
-            }
-            DisclosureGroup("Dettagli", isExpanded: $showDetails) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(model.reqs) { r in
-                        let res = model.results[r.id]
-                        HStack(spacing: 8) {
-                            Image(systemName: res == nil ? "circle.dotted" : res!.ok ? "checkmark.circle.fill" : (r.need == .optional ? "circle" : "xmark.circle.fill"))
-                                .foregroundStyle(res == nil ? .secondary : res!.ok ? .green : (r.need == .optional ? .secondary : .orange))
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 4) {
-                                    Text(r.title).font(.callout)
-                                    if r.need == .vulkan { Text("giochi Vulkan").font(.caption2).foregroundStyle(.secondary) }
-                                    if r.need == .optional { Text("facoltativo").font(.caption2).foregroundStyle(.secondary) }
-                                }
-                                Text(res?.info ?? r.detail).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if res?.ok == false, r.install != nil {
-                                Button("Installa") { Task { await model.install(runner, vulkan: needsVulkan, only: r) } }
-                                    .controlSize(.small).disabled(runner.isRunning)
-                            }
-                        }
-                    }
-                    HStack {
-                        Button("Ricontrolla") { Task { await model.check() } }.controlSize(.small).disabled(model.checking)
-                        Button("Aggiorna il framework") {
-                            Task { await runner.run("git -C \(sh(Paths.framework)) pull --ff-only", title: "Aggiornamento del framework") }
-                        }.controlSize(.small).disabled(!Paths.frameworkReady || runner.isRunning)
-                    }.padding(.top, 4)
-                }.padding(.top, 4)
-            }
-            .font(.callout)
+            summary
+            DisclosureGroup("Dettagli", isExpanded: $showDetails) { details }
+                .font(.callout)
         }
         .onAppear { model.needsVulkan = needsVulkan }
         .onChange(of: needsVulkan) { _, v in model.needsVulkan = v }
+    }
+
+    @ViewBuilder private var summary: some View {
+        let missing = model.missing(vulkan: needsVulkan)
+        let unsupported = missing.contains { $0.install == nil }
+        if model.installing {
+            ProgressBlock(note: "macOS può chiedere la password del Mac per alcune installazioni.")
+        } else if model.checked && !missing.isEmpty {
+            HStack {
+                Text(unsupported ? "Questo Mac non è supportato: serve un Mac con Apple Silicon."
+                                 : "Recomp Studio li installa per te. Ci vuole qualche minuto; macOS può chiedere la password.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Installa") { Task { await model.install(runner, vulkan: needsVulkan) } }
+                    .controlSize(.large)
+                    .disabled(runner.isRunning || unsupported)
+            }
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(model.reqs) { r in
+                ToolRow(req: r, result: model.results[r.id]) {
+                    Task { await model.install(runner, vulkan: needsVulkan, only: r) }
+                }
+            }
+            HStack {
+                Button("Ricontrolla") { Task { await model.check() } }.controlSize(.small).disabled(model.checking)
+                Button("Aggiorna il framework") {
+                    Task { await runner.run("git -C \(sh(Paths.framework)) pull --ff-only", title: "Aggiornamento del framework") }
+                }.controlSize(.small).disabled(!Paths.frameworkReady || runner.isRunning)
+            }.padding(.top, 4)
+        }.padding(.top, 4)
+    }
+}
+
+struct ToolRow: View {
+    @EnvironmentObject var runner: Runner
+    let req: Requirement
+    let result: (ok: Bool, info: String)?
+    let onInstall: () -> Void
+
+    private var icon: String {
+        guard let r = result else { return "circle.dotted" }
+        if r.ok { return "checkmark.circle.fill" }
+        return req.need == .optional ? "circle" : "xmark.circle.fill"
+    }
+    private var color: Color {
+        guard let r = result else { return .secondary }
+        if r.ok { return .green }
+        return req.need == .optional ? .secondary : .orange
+    }
+    private var tag: String {
+        switch req.need { case .vulkan: return "giochi Vulkan"; case .optional: return "facoltativo"; case .always: return "" }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Text(req.title).font(.callout)
+                    if !tag.isEmpty { Text(tag).font(.caption2).foregroundStyle(.secondary) }
+                }
+                Text(result?.info ?? req.detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if result?.ok == false && req.install != nil {
+                Button("Installa", action: onInstall).controlSize(.small).disabled(runner.isRunning)
+            }
+        }
     }
 }
 
