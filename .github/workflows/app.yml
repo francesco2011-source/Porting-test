@@ -2,11 +2,16 @@ name: Recomp Studio (macOS app)
 
 # Builds the app with everything inside (engine, install scripts, a ready Python, the Recomp-Framework), checks that a
 # fresh workspace installs from it without network, takes the screenshots of docs/, makes Recomp Studio.dmg and, on
-# main, publishes it as a Release.
+# main (or when started by hand with «release»), publishes it as a Release.
 on:
   push:
     paths: ["app/**", "engine/**", "scripts/**", "tests/fixture/**", ".github/workflows/app.yml"]
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Pubblica il .dmg come Release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -71,8 +76,8 @@ jobs:
           name: RecompStudio-dmg
           path: build/RecompStudio.dmg
 
-      - name: Publish the Release (main only)
-        if: github.ref == 'refs/heads/main'
+      - name: Publish the Release (main, or by hand with «release»)
+        if: github.ref == 'refs/heads/main' || inputs.release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
