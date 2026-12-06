@@ -247,6 +247,38 @@ def history():
             pass
     return out
 
+def crash_report(proc, since):
+    """The newest macOS crash report (~/Library/Logs/DiagnosticReports/<proc>-*.ips) written after SINCE, summarised."""
+    d = os.path.expanduser("~/Library/Logs/DiagnosticReports")
+    files = [f for f in glob.glob(os.path.join(d, proc + "*.ips")) if os.path.getmtime(f) >= since - 1]
+    if not files: return None
+    path = max(files, key=os.path.getmtime)
+    try:
+        raw = open(path, errors="replace").read()
+        body = json.loads(raw.split("\n", 1)[1])
+    except Exception:
+        return None
+    exc = body.get("exception") or {}
+    term = body.get("termination") or {}
+    images = body.get("usedImages") or []
+    lines = []
+    title = ("%s %s" % (exc.get("type", "crash"), exc.get("signal", ""))).strip()
+    if term.get("indicator"): lines.append("termination: %s" % term["indicator"])
+    for k in ("asi", "details"):
+        for v in (term.get(k) or {}).values() if isinstance(term.get(k), dict) else (term.get(k) or []):
+            lines.append("  " + " ".join(v) if isinstance(v, list) else "  %s" % v)
+    where = ""
+    for th in body.get("threads") or []:
+        if not th.get("triggered"): continue
+        for fr in (th.get("frames") or [])[:14]:
+            img = images[fr["imageIndex"]]["name"] if fr.get("imageIndex", -1) < len(images) and fr.get("imageIndex") is not None else "?"
+            sym = fr.get("symbol") or "0x%x" % fr.get("imageOffset", 0)
+            lines.append("  %s · %s" % (img, sym))
+            if not where and img != "?" and not img.startswith(("libsystem", "libc++", "libdyld")): where = "%s · %s" % (img, sym)
+        break
+    if term.get("indicator") and "dyld" in json.dumps(term).lower(): title = "dyld: " + term["indicator"]
+    return dict(title=title, where=where, lines=lines, text="\n".join(["%s" % path] + lines) + "\n")
+
 def cmd_run(args):
     p = load()
     secs = int(args[args.index("--seconds") + 1]) if "--seconds" in args else 45
@@ -286,6 +318,22 @@ def cmd_run(args):
             text += "\n" + more
             write(os.path.join(run_dir, "game.log"), more)
     errs = rs_errors.parse_run(text)
+    report = crash_report(os.path.basename(binary), t0)
+    if report:
+        write(os.path.join(run_dir, "crash_report.txt"), report["text"])
+        if not any(e["severity"] == "blocker" for e in errs):
+            errs.append(rs_errors.E("blocker", "crash", report["title"], where=report["where"],
+                                    hint="Dal crash report di macOS (Log/test/<ora>/crash_report.txt). Se in cima allo stack c'è il runtime "
+                                         "(rt_*, I_*), il bug è in una funzione Windows del framework; se c'è dyld, manca una libreria.",
+                                    raw=report["lines"]))
+    if st not in (0, None) and not timed_out and not any(e["severity"] in ("blocker", "error") for e in errs):
+        sig = -st if isinstance(st, int) and st < 0 else None
+        tail = [l for l in text.strip().splitlines()[-12:]]
+        errs.append(rs_errors.E("blocker", "uscita anomala",
+                                "Il gioco si è chiuso subito %s senza messaggi del runtime" % ("(segnale %d)" % sig if sig else "(codice %s)" % st),
+                                hint="Nessuna riga [rt] nel log: il processo è finito prima del runtime o per un motivo esterno. "
+                                     "Prova `./rs run --seconds 20 RT_STRICT=1` e guarda Log/test/<ora>/run.log; se manca una libreria lo dice dyld.",
+                                raw=tail or ["(log vuoto)"]))
     frames = [f for f in os.listdir(run_dir) if f.startswith(("frame", "shot_"))]
     crashed = any(e["category"] == "crash" for e in errs) or (st not in (0, None) and not timed_out)
     if timed_out and not crashed: outcome = "ancora in esecuzione dopo %d s" % secs

@@ -24,7 +24,7 @@ if ls -d "$P"/*.app >/dev/null 2>&1; then
   section "run ($RUN_S s)"
   ./rs run --seconds "$RUN_S" 2>&1 | grep -v '^@@progress' | tail -150
   LAST=$(ls -d "$P/Log/test/"* 2>/dev/null | tail -1)
-  section "game log (tail)"; [ -n "$LAST" ] && tail -80 "$LAST/run.log"
+  section "game log (tail)"; [ -n "$LAST" ] && tail -80 "$LAST/run.log"; [ -f "$LAST/crash_report.txt" ] && { section "crash report"; cat "$LAST/crash_report.txt"; }
   F=$(ls "$LAST"/frame* "$LAST"/shot_* 2>/dev/null | head -1)
   if [ -n "$F" ]; then
     "$PY" "$(dirname "$0")/topng.py" "$F" /tmp/$G-frame.png && sips --resampleWidth 640 /tmp/$G-frame.png --out /tmp/$G-small.png >/dev/null \
