@@ -89,6 +89,8 @@ def find_modules(exe):
             problems.append("%s non è un PE leggibile" % d); continue
         if pi[0] != 0x8664:
             problems.append("%s non è a 64 bit" % d); continue
+        if not any(sec["chars"] & 0x20000000 for sec in pi[3].sections):
+            continue   # data only (ICU's icudt*.dll ...): nothing to translate, compat.c embeds it (rs_compat.data_dlls)
         name = d[:-4]
         order.append((name, files[d], pi[1]))
         queue += sorted(pi[2])

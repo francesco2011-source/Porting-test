@@ -95,6 +95,21 @@ class PE:
             o += 32
         return out
 
+    def exports(self):
+        """Exported names -> RVA."""
+        out = {}
+        if not self.dirs or not self.dirs[0][0]: return out
+        o = self.off(self.dirs[0][0])
+        if o is None or o + 40 > len(self.data): return out
+        nfun, nnames, afun, anames, aords = struct.unpack_from("<IIIII", self.data, o + 20)
+        fo, no, oo = self.off(afun), self.off(anames), self.off(aords)
+        if None in (fo, no, oo): return out
+        for i in range(min(nnames, 100000)):
+            nm = self.cstr(struct.unpack_from("<I", self.data, no + 4 * i)[0])
+            k = struct.unpack_from("<H", self.data, oo + 2 * i)[0]
+            if k < nfun: out[nm] = struct.unpack_from("<I", self.data, fo + 4 * k)[0]
+        return out
+
     def section_bytes(self, s):
         return self.data[s["rptr"]:s["rptr"] + min(s["rsize"], s["vsize"] or s["rsize"])]
 
@@ -372,7 +387,7 @@ SYSTEM_DLLS = set("""kernel32 user32 gdi32 advapi32 shell32 ole32 oleaut32 ws2_3
 setupapi imm32 dbghelp psapi iphlpapi crypt32 bcrypt secur32 winhttp wininet wintrust ntdll rpcrt4 hid dinput8 xinput1_3
 xinput1_4 xinput9_1_0 dsound d3d9 d3d11 d3d12 dxgi d3dcompiler_47 d3dcompiler_43 opengl32 glu32 vulkan-1 xaudio2_9
 xaudio2_8 x3daudio1_7 mfplat mfreadwrite mf propsys dwmapi uxtheme powrprof normaliz userenv wtsapi32 avrt mmdevapi
-ucrtbase vcruntime140 vcruntime140_1 msvcp140 msvcp140_1 msvcp140_2 concrt140 vcomp140 msvcrt pdh netapi32 winspool
+ucrtbase vcruntime140 vcruntime140_1 msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids concrt140 vcomp140 msvcrt pdh netapi32 winspool
 dwrite d2d1 windowscodecs shcore cfgmgr32 ncrypt dnsapi wldap32 mswsock xinput9_1_0 mscoree ntdll""".split())
 
 def is_system(dll):
@@ -512,7 +527,7 @@ def analyze_win64(exe, fw, deep):
             import rs_compat
             code, _ = rs_compat.generate([exe] + [m[1] for m in mods], fw, impl=impl)
             compat = set(re.findall(r"^void (I_\w+)\(CPU", code, re.M)) | {
-                "I_msvcrt_dll_" + n for n in re.findall(r'!strcmp\(b, "(\w+)"\)', code)}
+                "I_" + cname(n) for n in re.findall(r'!strcasecmp\(name, "([^"]+)"\)', code)}
             impl = impl | compat
         except Exception as e:
             print("compat: %s" % e, file=sys.stderr)
