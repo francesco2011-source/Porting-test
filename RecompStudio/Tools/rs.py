@@ -77,7 +77,7 @@ def write_json(path, obj): write(path, json.dumps(obj, indent=1, ensure_ascii=Fa
 # ----------------------------------------------------------------------------------------------------------------
 # running commands
 
-def stream(cmd, log, env=None, timeout=None, on_line=None, on_tick=None):
+def stream(cmd, log, env=None, timeout=None, on_line=None, on_tick=None, before_kill=None):
     """Run cmd in SRC, echo and save its output. Returns (status, text, timed_out)."""
     os.makedirs(os.path.dirname(log), exist_ok=True)
     e = dict(os.environ); e.update(env or {})
@@ -95,6 +95,9 @@ def stream(cmd, log, env=None, timeout=None, on_line=None, on_tick=None):
         while True:
             if timeout and not timed_out and time.time() - t0 > timeout:
                 timed_out = True
+                if before_kill:
+                    try: before_kill(p.pid)
+                    except Exception as ex: emit("(before_kill: %s)\n" % ex)
                 for sig in (signal.SIGTERM, signal.SIGKILL):
                     try: os.killpg(p.pid, sig)
                     except OSError: pass
@@ -247,6 +250,15 @@ def history():
             pass
     return out
 
+def sample_top(path, n=12):
+    """The 'Sort by top of stack' lines of a macOS sample report: where the process spent its time."""
+    try: lines = open(path, errors="replace").read().splitlines()
+    except OSError: return []
+    for i, l in enumerate(lines):
+        if l.startswith("Sort by top of stack"):
+            return [x.rstrip() for x in lines[i + 1:i + 1 + n] if x.strip()]
+    return []
+
 def crash_report(proc, since):
     """The newest macOS crash report (~/Library/Logs/DiagnosticReports/<proc>-*.ips) written after SINCE, summarised."""
     d = os.path.expanduser("~/Library/Logs/DiagnosticReports")
@@ -309,7 +321,11 @@ def cmd_run(args):
     say("▶︎ Avvio del gioco per %d secondi" % secs)
     def tick(t): progress(min(1, t / secs), "Prova del gioco (%d/%d s)" % (min(t, secs), secs))
     t0 = time.time()
-    st, text, timed_out = stream(cmd, os.path.join(run_dir, "run.log"), env=env, timeout=secs, on_tick=tick)
+    sample = os.path.join(run_dir, "sample.txt")
+    def snapshot(pid):   # still running at the end: where is it? (only when it drew nothing, the interesting case)
+        if not [f for f in os.listdir(run_dir) if f.startswith(("frame", "shot_"))] and shutil.which("sample"):
+            subprocess.run(["sample", str(pid), "3", "-mayDie", "-file", sample], capture_output=True, timeout=60)
+    st, text, timed_out = stream(cmd, os.path.join(run_dir, "run.log"), env=env, timeout=secs, on_tick=tick, before_kill=snapshot)
     elapsed = time.time() - t0
     if os.path.exists(logf) and os.path.getsize(logf) > pos:
         with open(logf, errors="replace") as f:
@@ -335,6 +351,13 @@ def cmd_run(args):
                                      "Prova `./rs run --seconds 20 RT_STRICT=1` e guarda Log/test/<ora>/run.log; se manca una libreria lo dice dyld.",
                                 raw=tail or ["(log vuoto)"]))
     frames = [f for f in os.listdir(run_dir) if f.startswith(("frame", "shot_"))]
+    if timed_out and not frames and os.path.exists(sample):
+        top = sample_top(sample)
+        errs.append(rs_errors.E("error", "nessun frame", "In esecuzione dopo %d s ma non ha disegnato nulla" % secs,
+                                hint="Il gioco gira ma non arriva a disegnare: aspetta qualcosa (un file di dati, una finestra di dialogo, "
+                                     "un thread), oppure disegna con un'API che il runtime non mostra. Qui sotto le funzioni dove passava più "
+                                     "tempo (stack campionato con sample: Log/test/<ora>/sample.txt).",
+                                raw=top or ["(nessun campione)"]))
     crashed = any(e["category"] == "crash" for e in errs) or (st not in (0, None) and not timed_out)
     if timed_out and not crashed: outcome = "ancora in esecuzione dopo %d s" % secs
     elif crashed: outcome = "crash dopo %.0f s" % elapsed
