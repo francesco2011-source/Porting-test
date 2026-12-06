@@ -17,7 +17,8 @@ installer() {   # a setup program (NSIS / Inno Setup), as users often have: extr
   case "$1" in *.zip) unpack "$1" "$2"; return;; esac
   if 7zz x -y -o"$2" "$1" >/dev/null 2>&1 && [ -n "$(find "$2" -iname '*.exe' -size +500k)" ]; then echo "installer estratto con 7-Zip"; return; fi
   command -v innoextract >/dev/null || brew install -q innoextract >/dev/null
-  innoextract -s -d "$2" "$1" && echo "installer estratto con innoextract"
+  innoextract -s -d "$2" "$1" && echo "installer estratto con innoextract" && return
+  echo "installer non estratto: lo passo così com'è a Recomp Studio"; cp "$1" "$2/"
 }
 freedoom() { gh_get freedoom/freedoom 'freedoom-[0-9]*.zip' && unpack freedoom-[0-9]*.zip "$GAMES/_freedoom" && find "$GAMES/_freedoom" -name 'freedoom*.wad' -exec cp {} "$1/" \; ; }
 
