@@ -1,0 +1,78 @@
+name: Recomp Studio experiments (open-source games)
+
+# Each open-source game goes through Recomp Studio's engine as the app would run it: analysis, project, ARM64 build,
+# a timed run, readable errors and the Claude Code package. Results are printed in the job logs.
+on:
+  push:
+    paths: ["RecompStudio/Tools/**", "RecompStudio/Tests/experiments/**", ".github/workflows/recomp-experiments.yml"]
+  workflow_dispatch:
+
+env:
+  RS_WORKSPACE: /Users/runner/RecompStudio
+  RS_NONINTERACTIVE: "1"
+  GAMES: /Users/runner/Games
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  driver:
+    # KosmicKrisp (Vulkan on Metal), built once with the app's own install scripts and cached for the Vulkan games
+    runs-on: macos-26
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: /Users/runner/RecompStudio/Giochi/_driver/Sorgente/build/kosmickrisp
+          key: kosmickrisp-v1
+      - name: Tools (install scripts of the app)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          export RS_PYTHON=$(which python3.13)
+          RecompStudio/Tests/experiments/setup.sh
+          /bin/zsh $RS_WORKSPACE/tools/install/kktools.sh
+          /bin/zsh $RS_WORKSPACE/tools/install/vulkansdk.sh
+      - name: Build the Vulkan driver
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          D=$RS_WORKSPACE/Giochi/_driver/Sorgente; mkdir -p $D && cd $D
+          printf 'FW = %s\ninclude $(FW)/recomp.mk\n' "$RS_WORKSPACE/Recomp-Framework" > Makefile
+          time make kosmickrisp PYTHON=$RS_WORKSPACE/venv/bin/python3 2>&1 | grep -v '^\[[0-9]*/[0-9]*\] Compiling' | tail -200
+          ls -la build/kosmickrisp
+
+  game:
+    needs: driver
+    if: always()
+    runs-on: macos-26
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - { game: woof, name: "Woof Doom" }
+          - { game: yquake2, name: "Yamagi Quake II" }
+          - { game: vkquake, name: "vkQuake" }
+          - { game: gzdoom, name: "GZDoom" }
+          - { game: openttd, name: "OpenTTD" }
+          - { game: supertuxkart, name: "SuperTuxKart" }
+          - { game: rigsofrods, name: "Rigs of Rods" }
+          - { game: openmw, name: "OpenMW" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: /Users/runner/RecompStudio/Giochi/_driver/Sorgente/build/kosmickrisp
+          key: kosmickrisp-v1
+      - name: Workspace
+        run: RS_PYTHON=$(which python3.13) RecompStudio/Tests/experiments/setup.sh
+      - name: Download ${{ matrix.game }}
+        run: |
+          brew list sevenzip >/dev/null 2>&1 || brew install sevenzip >/dev/null 2>&1 || true
+          RecompStudio/Tests/experiments/fetch.sh ${{ matrix.game }}
+      - name: Experiment ${{ matrix.game }}
+        run: RecompStudio/Tests/experiments/run.sh ${{ matrix.game }} "${{ matrix.name }}"

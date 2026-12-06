@@ -15,7 +15,7 @@ jobs:
         run: ./build_app.sh
       - name: Check the Python engine
         working-directory: RecompStudio
-        run: python3 -m py_compile Tools/*.py
+        run: python3 -m py_compile Tools/*.py Tests/experiments/*.py && for f in Tools/install/*.sh Tests/experiments/*.sh; do bash -n $f; done
       - name: Smoke test with a sample game (launch, screenshot into the log)
         working-directory: RecompStudio
         run: |
@@ -24,7 +24,7 @@ jobs:
           cp -R Tests/fixture/TestGame ~/RecompStudio/Giochi/
           (cd ~/RecompStudio/Giochi/TestGame/Sorgente && python3 "$GITHUB_WORKSPACE/RecompStudio/Tools/rs.py" package && ls ..)
           SNAP=$(mktemp -d)
-          RS_SNAPSHOT=$SNAP RS_SCREENS=setup,newgame,build,building,errors,claude,report \
+          RS_APPEARANCE=dark RS_SNAPSHOT=$SNAP RS_SCREENS=setup,newgame,build,building,errors,claude,report \
             "build/Recomp Studio.app/Contents/MacOS/RecompStudio" &
           PID=$!
           for s in setup newgame build building errors claude report; do

@@ -8,7 +8,10 @@
   ./rs history                  every test so far, with problems fixed / new
   ./rs analyze [--deep]         feasibility report
   ./rs package                  refresh the Claude Code package (done after every build and test anyway)
+  ./rs regen                    rewrite Makefile and the settings block of game.c from .recompstudio.json
   ./rs status
+  rs.py new PATH [--name NAME] [--workspace DIR] [--analysis DIR]
+                                make a game folder from an exe, a game folder or a .app (what the app does)
 
 The game folder (the parent of Sorgente) is organised as:
   <Game>.app   CLAUDE.md   LEGGIMI.md   Report/   Errori/   Log/   Claude/   Sorgente/   Framework -> the framework
@@ -22,12 +25,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import rs_analyze  # noqa: E402
 import rs_errors   # noqa: E402
+import rs_project  # noqa: E402
 
-SRC = os.getcwd()
-ROOT = os.path.dirname(SRC)
-META = os.path.join(SRC, ".recompstudio.json")
-REPORT, ERRDIR, LOGDIR, CLDIR = (os.path.join(ROOT, d) for d in ("Report", "Errori", "Log", "Claude"))
-rs_errors.PROJ = SRC
+def set_source(src):
+    global SRC, ROOT, META, REPORT, ERRDIR, LOGDIR, CLDIR
+    SRC = os.path.abspath(src)
+    ROOT = os.path.dirname(SRC)
+    META = os.path.join(SRC, ".recompstudio.json")
+    REPORT, ERRDIR, LOGDIR, CLDIR = (os.path.join(ROOT, d) for d in ("Report", "Errori", "Log", "Claude"))
+    rs_errors.PROJ = SRC
+
+set_source(os.getcwd())
 
 def load():
     if not os.path.exists(META):
@@ -36,6 +44,11 @@ def load():
     p.setdefault("target", "win64")
     return p
 
+def workspace():
+    """The workspace the tools live in (…/tools/rs.py), else ~/RecompStudio."""
+    ws = os.path.dirname(HERE)
+    return ws if os.path.basename(HERE) == "tools" else os.environ.get("RS_WORKSPACE", os.path.expanduser("~/RecompStudio"))
+
 def framework():
     try:
         for line in open(os.path.join(SRC, "Makefile")):
@@ -43,10 +56,10 @@ def framework():
             if m: return m.group(1).strip()
     except OSError:
         pass
-    return os.path.expanduser("~/RecompStudio/Recomp-Framework")
+    return os.path.join(workspace(), "Recomp-Framework")
 
 def python():
-    v = os.path.expanduser("~/RecompStudio/venv/bin/python3")
+    v = os.path.join(workspace(), "venv", "bin", "python3")
     return v if os.path.exists(v) else sys.executable
 
 def now(): return datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -102,6 +115,9 @@ def stream(cmd, log, env=None, timeout=None, on_line=None, on_tick=None):
 # ----------------------------------------------------------------------------------------------------------------
 # build
 
+def modules_to_gen(p):
+    return [m for m in p.get("modules") or [] if not os.path.exists(os.path.join(SRC, m["dir"], "tables.c"))]
+
 def needs_gen():
     tables = os.path.join(SRC, "gen", "tables.c")
     if not os.path.exists(tables): return True
@@ -124,6 +140,7 @@ def cmd_build(args):
     write(log, "Build %s\n" % now())
     if "--clean" in args:
         shutil.rmtree(os.path.join(SRC, "gen"), ignore_errors=True)
+        for m in p.get("modules") or []: shutil.rmtree(os.path.join(SRC, m["dir"]), ignore_errors=True)
         for d in glob.glob(os.path.join(SRC, "build", "*")):
             if not d.endswith("kosmickrisp"): shutil.rmtree(d, ignore_errors=True) if os.path.isdir(d) else os.remove(d)
 
@@ -131,6 +148,8 @@ def cmd_build(args):
     need_driver = p["target"] == "win64" and not p.get("openGL") and not os.path.exists(os.path.join(SRC, "build", "kosmickrisp", "libvulkan_kosmickrisp.dylib"))
     if need_driver: stages.append(("driver", "Driver Vulkan", 50 if not driver_elsewhere() else 2))
     if needs_gen(): stages.append(("gen", "Traduzione del codice", 15))
+    mods = modules_to_gen(p)
+    if mods: stages.append(("modules", "Traduzione delle DLL del gioco", 4 * len(mods)))
     stages.append(("compile", "Compilazione ARM64", 33))
     stages.append(("package", "Creazione dell'app", 2))
     total_w = sum(w for _, _, w in stages)
@@ -172,6 +191,11 @@ def cmd_build(args):
                     done = len([f for f in glob.glob(os.path.join(SRC, "gen", "code_*.c")) if os.path.getmtime(f) >= t0 - 1])
                     prog("gen", done / chunks[0], "Traduzione del codice (%d/%d blocchi)" % (done, chunks[0]))
             status = run("gen", ["make", "gen", py], "Traduzione del codice", on_line=gl, on_tick=gt)
+        elif sid == "modules":
+            for i, m in enumerate(mods):
+                prog("modules", i / len(mods), "Traduzione delle DLL del gioco: %s (%d/%d)" % (m["dll"], i + 1, len(mods)))
+                status = run("modules", ["make", "gen-" + m["name"], py], "Traduzione di %s" % m["dll"])
+                if status != 0: break
         elif sid == "compile":
             dry = subprocess.run(["make", "-n", "app", py], cwd=SRC, capture_output=True, text=True).stdout
             total = max(1, len([l for l in dry.splitlines() if " -c " in l]))
@@ -462,6 +486,39 @@ def cmd_analyze(args):
     package(p)
     return 0
 
+def cmd_regen(args):
+    msg = rs_project.regen(SRC, framework())
+    if msg: say("✗ " + msg); return 1
+    say("Makefile e %s aggiornati" % rs_project.source_file(load()))
+    return 0
+
+def cmd_new(args):
+    if not args: say(__doc__); return 2
+    def opt(flag, default=None):
+        return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else default
+    path = os.path.abspath(args[0])
+    ws = os.path.abspath(opt("--workspace", workspace()))
+    fw = os.path.join(ws, "Recomp-Framework")
+    progress(-1, "Creazione del progetto")
+    try:
+        folder, a = rs_project.new(path, ws, fw, name=opt("--name"), analysis_dir=opt("--analysis"))
+    except rs_project.Exists as e:
+        say("Gioco già presente: report aggiornato in %s" % e.folder)
+        print("@@project " + e.folder, flush=True)
+        return 0
+    except RuntimeError as e:
+        say("✗ " + str(e)); return 1
+    set_source(os.path.join(folder, "Sorgente"))
+    p = load()
+    package(p)
+    subprocess.run("git init -q && git add -A && git -c user.name='Recomp Studio' -c user.email='recompstudio@localhost' "
+                   "commit -qm 'Gioco aggiunto con Recomp Studio'", shell=True, cwd=folder)
+    say("Progetto creato: %s" % folder)
+    say("  gioco: %s (%s) · %s %d/100" % (p["name"], p["target"], a["verdict"], a["score"]))
+    for m in p.get("modules") or []: say("  DLL da tradurre: %s → 0x%s" % (m["dll"], m["rebase"]))
+    print("@@project " + folder, flush=True)
+    return 0
+
 def cmd_status(args):
     p = load()
     say("%s (%s)" % (p["name"], p["target"]))
@@ -472,7 +529,7 @@ def cmd_status(args):
     return 0
 
 COMMANDS = dict(build=cmd_build, run=cmd_run, test=cmd_test, errors=cmd_errors, history=cmd_history, analyze=cmd_analyze,
-                package=cmd_package, handoff=cmd_package, status=cmd_status)
+                package=cmd_package, handoff=cmd_package, status=cmd_status, regen=cmd_regen, new=cmd_new)
 
 def main():
     a = sys.argv[1:]

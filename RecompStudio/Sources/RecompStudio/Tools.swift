@@ -93,10 +93,18 @@ struct ToolRow: View {
 /// Recomp Studio › Impostazioni: where everything is kept.
 struct SettingsView: View {
     @AppStorage("workspace") private var workspace = ""
+    @AppStorage("appearance") private var appearance = Appearance.dark.rawValue
     @EnvironmentObject var store: Store
 
     var body: some View {
         Form {
+            Section("Aspetto") {
+                Picker("Tema", selection: $appearance) {
+                    ForEach(Appearance.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: appearance) { _, v in Appearance.apply(v) }
+            }
             Section("Cartella di lavoro") {
                 HStack {
                     TextField("Predefinita: ~/RecompStudio", text: $workspace)

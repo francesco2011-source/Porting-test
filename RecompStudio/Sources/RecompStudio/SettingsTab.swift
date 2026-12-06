@@ -45,6 +45,16 @@ struct SettingsTab: View {
                     Toggle("Mouse grezzo HID (senza accelerazione)", isOn: $p.rawMouseHID)
                     Toggle("Cursore virtuale (giochi che ricentrano il mouse)", isOn: $p.virtualCursor)
                 }
+                Section("Avvio") {
+                    TextField("Argomenti sempre passati al gioco", text: Binding(get: { p.extraArgs ?? "" }, set: { p.extraArgs = $0.isEmpty ? nil : $0 }))
+                }
+                if let mods = p.modules, !mods.isEmpty {
+                    Section("DLL del gioco tradotte con l'exe") {
+                        ForEach(mods, id: \.name) { m in
+                            LabeledContent(m.dll) { Text("0x\(m.rebase)").font(.caption.monospaced()).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
             } else {
                 Section("Gioco Mac 32-bit (Rt32Game)") {
                     TextField("App originale", text: $p.appBundle)

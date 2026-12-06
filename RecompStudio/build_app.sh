@@ -13,7 +13,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/RecompStudio"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-mkdir -p "$APP/Contents/Resources/tools" && cp Tools/*.py "$APP/Contents/Resources/tools/"
+mkdir -p "$APP/Contents/Resources/tools" && cp Tools/*.py "$APP/Contents/Resources/tools/" && cp -R Tools/install "$APP/Contents/Resources/tools/"
 
 # icon from the SVG-free generator (pure Swift script → PNG → icns)
 if [[ ! -f build/AppIcon.icns ]]; then

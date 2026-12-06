@@ -420,32 +420,73 @@ def analyze_win64(exe, fw, deep):
         factors.append(factor("hard", engine, "Questo tipo di gioco non è codice nativo dell'exe: la ricompilazione non è l'approccio giusto.", 40, "nonnative"))
 
     # imports
-    impl = implemented([os.path.join(fw, "runtime")], [os.path.expanduser("~/RecompStudio/Projects/*/build/fw/*.o")]) if fw else set()
+    impl = implemented([os.path.join(fw, "runtime")], [os.path.expanduser("~/RecompStudio/Giochi/*/Sorgente/build/fw/*.o")]) if fw else set()
     all_imp = {}
     for d, fs in pe.imports.items(): all_imp.setdefault(d, []).extend(fs)
     delay = {d: fs for d, fs in pe.delay_imports.items()}
+    # the game's own DLLs with code are translated with it (modules): count their imports instead of their exports
+    try:
+        import rs_project
+        mods, mod_problems = rs_project.find_modules(exe)
+    except Exception:
+        mods, mod_problems = [], []
+    mod_names = {m[0] + ".dll" for m in mods}
     dlls, missing, total, have = [], [], 0, 0
-    for d, fs in sorted(all_imp.items()):
-        fs = sorted(set(fs))
-        miss = [f for f in fs if "I_" + cname("%s!%s" % (d, f)) not in impl] if impl else []
-        total += len(fs); have += len(fs) - len(miss)
-        bundled = os.path.exists(os.path.join(os.path.dirname(exe), d)) or any(
-            os.path.basename(p).lower() == d for p in glob.glob(os.path.join(os.path.dirname(exe), "*.dll")))
-        dlls.append(dict(name=d, count=len(fs), missing=len(miss), system=is_system(d), bundled=bundled))
-        missing += ["%s!%s" % (d, f) for f in miss]
+    def tally(imports, owner):
+        nonlocal total, have
+        for d, fs in sorted(imports.items()):
+            fs = sorted(set(fs))
+            if d in mod_names:
+                dlls.append(dict(name=d, count=len(fs), missing=0, system=False, bundled=True, module=True, owner=owner))
+                continue
+            miss = [f for f in fs if "I_" + cname("%s!%s" % (d, f)) not in impl] if impl else []
+            total += len(fs); have += len(fs) - len(miss)
+            bundled = os.path.exists(os.path.join(os.path.dirname(exe), d)) or any(
+                os.path.basename(p).lower() == d for p in glob.glob(os.path.join(os.path.dirname(exe), "*.dll")))
+            dlls.append(dict(name=d, count=len(fs), missing=len(miss), system=is_system(d), bundled=bundled, module=False, owner=owner))
+            missing.extend("%s!%s" % (d, f) + ("" if owner == "exe" else " (da %s)" % owner) for f in miss)
+    tally(all_imp, "exe")
+    module_info = []
+    for name, path, size in mods:
+        try:
+            mp = PE(path)
+        except Exception:
+            continue
+        imp = {}
+        for d, fs in list(mp.imports.items()) + list(mp.delay_imports.items()): imp.setdefault(d, []).extend(fs)
+        before = len(missing)
+        tally(imp, name + ".dll")
+        module_info.append(dict(name=name + ".dll", size_mb=round(os.path.getsize(path) / 1048576, 1), functions=len(mp.pdata()),
+                                missing=len(missing) - before))
     r["imports"] = dict(total=total, implemented=have, coverage=round(100 * have / total, 1) if total else 100.0,
                         known_runtime_functions=len(impl), dlls=dlls, missing=missing,
-                        delay_loaded=sorted(delay.keys()))
+                        delay_loaded=sorted(delay.keys()), modules=module_info)
     graphics = []
     for dll, label in GRAPHICS:
         if dll in all_imp or dll in delay: graphics.append(label)
     blob = pe.data.lower()
     for dll, label in GRAPHICS:
         if label not in graphics and dll.encode() in blob: graphics.append(label + " (caricato a run time)")
+    # SDL games: what the game asks SDL for says which API it draws with (SDL itself names them all)
+    sdl = {d: fs for d, fs in all_imp.items() if re.match(r"sdl[23]?\.dll$", d)}
+    for d, fs in sdl.items():
+        if any(f.startswith("SDL_Vulkan_") for f in fs): graphics.append("Vulkan (tramite %s)" % d)
+        elif any(f.startswith("SDL_GL_") for f in fs): graphics.append("OpenGL (tramite %s)" % d)
+        elif any(f.startswith(("SDL_CreateRenderer", "SDL_CreateTexture")) for f in fs): graphics.append("SDL renderer 2D (tramite %s)" % d)
+    # graphics may come from another game DLL (an engine DLL that loads OpenGL or Vulkan at run time)
+    for name, path, size in mods:
+        if name.startswith("sdl"): continue
+        try: mblob = open(path, "rb").read().lower()
+        except OSError: continue
+        for dll, label in GRAPHICS:
+            if not any(g.startswith(label) for g in graphics) and dll.encode() in mblob:
+                graphics.append("%s (tramite %s.dll)" % (label, name))
     r["graphics"] = graphics
     gl = " ".join(graphics)
     if "Vulkan" in gl:
         factors.append(factor("ok", "Grafica Vulkan", "Supportata: KosmicKrisp (Vulkan su Metal) è incluso nell'app.", 0, "vulkan"))
+    elif "SDL renderer 2D" in gl and "OpenGL" not in gl:
+        factors.append(factor("info", "Grafica 2D di SDL", "SDL sceglie da solo il motore di disegno: su Windows prova prima Direct3D, che il runtime non ha, poi OpenGL. Recomp Studio avvia il gioco con SDL_RENDER_DRIVER=opengl.", 5, "sdl2d"))
     elif "OpenGL" in gl:
         factors.append(factor("ok", "Grafica OpenGL", "Supportata sul profilo core OpenGL 4.1 di macOS (non serve il driver Vulkan). Le estensioni più recenti possono mancare.", 5, "opengl"))
     if any(x in gl for x in ("Direct3D 11", "Direct3D 12")) and "Vulkan" not in gl and "OpenGL" not in gl:
@@ -465,15 +506,20 @@ def analyze_win64(exe, fw, deep):
                               "Tutte le funzioni importate esistono già nel runtime.", min(35, n * 0.5), "coverage"))
 
     # code DLLs that come with the game
-    code_dlls = [d for d in dlls if not d["system"] and d["bundled"]]
-    steam = [d for d in code_dlls if d["name"].startswith("steam_api")]
-    others = [d for d in code_dlls if d not in steam]
+    steam = [d for d in dlls if d["owner"] == "exe" and d["name"].startswith("steam_api")]
     if steam:
-        miss = sum(d["missing"] for d in steam)
-        factors.append(factor("ok" if not miss else "info", "Steam API", "steam_api64.dll è sostituita dalla libreria Steam per Mac (achievement, cloud, overlay).", 0, "steam"))
-    if others:
-        factors.append(factor("warn", "%d DLL del gioco con codice" % len(others),
-                              "Da tradurre come moduli (MODULE_RULES) o da sostituire con implementazioni native: " + ", ".join(d["name"] for d in others), min(30, 8 * len(others)), "dlls"))
+        factors.append(factor("ok", "Steam API", "steam_api64.dll è sostituita dalla libreria Steam per Mac (achievement, cloud, overlay).", 0, "steam"))
+    if module_info:
+        big = sum(m["functions"] for m in module_info)
+        factors.append(factor("info" if len(module_info) <= 3 else "warn", "%d DLL del gioco da tradurre" % len(module_info),
+                              "Recomp Studio le traduce insieme all'exe (moduli): " + ", ".join(m["name"] for m in module_info) +
+                              ". Le loro funzioni Windows sono contate sopra.", min(20, 3 * len(module_info)) + (5 if big > 50000 else 0), "dlls"))
+    if mod_problems:
+        factors.append(factor("hard", "DLL del gioco non traducibili", "; ".join(mod_problems), 20, "dllproblems"))
+    unknown = [d["name"] for d in dlls if not d["system"] and not d["module"] and not d["name"].startswith("steam_api")
+               and d["name"] not in ("bink2w64.dll",)]
+    if unknown:
+        factors.append(factor("warn", "DLL non trovate", "Importate ma non presenti né nel sistema né nella cartella del gioco: " + ", ".join(sorted(set(unknown))), min(20, 5 * len(set(unknown))), "unknowndll"))
     if delay:
         factors.append(factor("info", "DLL caricate in ritardo", ", ".join(sorted(delay)), 0, "delay"))
 

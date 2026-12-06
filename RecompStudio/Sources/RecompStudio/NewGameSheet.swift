@@ -48,10 +48,13 @@ struct NewGameSheet: View {
         HStack {
             Button("Annulla") { store.draft = nil; dismiss() }.keyboardShortcut(.cancelAction)
             Spacer()
-            if store.draft != nil {
+            if runner.isRunning && store.draft != nil {
+                ProgressView().controlSize(.small)
+                Text(runner.stage.isEmpty ? "Creazione del progetto…" : runner.stage).foregroundStyle(.secondary)
+            } else if store.draft != nil {
                 Button("Cambia gioco") { store.draft = nil }
                 if store.draftSupported {
-                    Button { store.createFromDraft() } label: { Label("Genera progetto", systemImage: "hammer") }
+                    Button { Task { await store.createFromDraft(runner: runner) } } label: { Label("Genera progetto", systemImage: "hammer") }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 } else {
                     Text("Questo eseguibile non è supportato dal framework.").foregroundStyle(.secondary)

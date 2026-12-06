@@ -25,6 +25,20 @@ enum Engine {
             try? fm.removeItem(at: d)
             try? fm.copyItem(at: s, to: d)
         }
+        // install scripts (install/*.sh), run by the Configurazione page
+        let si = src.appendingPathComponent("install"), di = toolsDir.appendingPathComponent("install")
+        try? fm.createDirectory(at: di, withIntermediateDirectories: true)
+        for f in (try? fm.contentsOfDirectory(atPath: si.path)) ?? [] where f.hasSuffix(".sh") {
+            let s = si.appendingPathComponent(f), d = di.appendingPathComponent(f)
+            if fm.contentsEqual(atPath: s.path, andPath: d.path) { continue }
+            try? fm.removeItem(at: d)
+            try? fm.copyItem(at: s, to: d)
+        }
+    }
+
+    /// The command that runs one of the install scripts (install/<name>.sh).
+    static func installCommand(_ name: String) -> String {
+        "RS_WORKSPACE=\(sh(Paths.workspace)) /bin/zsh \(sh(toolsDir.appendingPathComponent("install/\(name).sh")))"
     }
 
     static var python: String { Paths.exists(Paths.venvPython.path) ? Paths.venvPython.path : "/usr/bin/python3" }

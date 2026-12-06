@@ -3,6 +3,8 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var runner: Runner
+    @AppStorage("appearance") private var appearance = Appearance.dark.rawValue
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         NavigationSplitView {
@@ -16,6 +18,11 @@ struct ContentView: View {
                     ProgressView().controlSize(.small)
                     Text(runner.title).lineLimit(1).foregroundStyle(.secondary)
                 }
+                Button {
+                    appearance = scheme == .dark ? Appearance.light.rawValue : Appearance.dark.rawValue
+                    Appearance.apply(appearance)
+                } label: { Label("Aspetto", systemImage: scheme == .dark ? "sun.max" : "moon") }
+                    .help(scheme == .dark ? "Passa al tema chiaro" : "Passa al tema scuro")
                 Button { store.draft = nil; store.showNewGame = true } label: { Label("Aggiungi gioco", systemImage: "plus") }
                     .help("Aggiungi un gioco")
             }

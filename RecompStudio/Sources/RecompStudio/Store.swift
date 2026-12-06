@@ -61,74 +61,20 @@ final class Store: ObservableObject {
         return BinaryInspector.inspect(URL(fileURLWithPath: b)).supported
     }
 
-    /// Step 2: make the game folder from the analysed game.
-    func createFromDraft() {
+    /// Step 2: make the game folder from the analysed game (the engine does it: `rs.py new`, as CI and Claude Code would).
+    func createFromDraft(runner: Runner) async {
         guard let a = draft, let b = a.binary, draftSupported else { return }
-        let bu = URL(fileURLWithPath: b)
-        var p = Project()
-        p.derive(from: bu, kind: BinaryInspector.inspect(bu))
-        let g = (a.graphics ?? []).joined(separator: " ")
-        if p.target == .win64 && g.contains("OpenGL") && !g.contains("Vulkan") { p.openGL = true }
-        if let existing = project(p.appName) {
-            // the same game again: refresh its report
-            let rep = existing.folder.appendingPathComponent("Report")
-            try? FileManager.default.createDirectory(at: rep, withIntermediateDirectories: true)
-            for f in ["analisi.json", "fattibilita.md"] {
-                try? FileManager.default.removeItem(at: rep.appendingPathComponent(f))
-                if let d = draftDir { try? FileManager.default.copyItem(at: d.appendingPathComponent(f), to: rep.appendingPathComponent(f)) }
-            }
-            selection = .project(existing.id)
-        } else {
-            do { try create(p, analysisDir: draftDir) } catch { self.error = error.localizedDescription; return }
-        }
+        Engine.sync()
+        runner.lastProject = nil
+        var cmd = "\(sh(Engine.python)) \(sh(Engine.rsScript)) new \(sh(b)) --workspace \(sh(Paths.workspace))"
+        if let d = draftDir { cmd += " --analysis \(sh(d))" }
+        let st = await runner.run(cmd, title: "Creazione del progetto")
+        guard st == 0, let folder = runner.lastProject else { error = "Creazione del progetto non riuscita (vedi Dettagli)."; return }
+        reload()
+        let id = URL(fileURLWithPath: folder).lastPathComponent
+        if project(id) != nil { selection = .project(id) }
         draft = nil
         showNewGame = false
-    }
-
-    /// Create the game folder: Sorgente/ with Makefile, source and ./rs; Report/; the Claude package; git.
-    func create(_ p: Project, analysisDir: URL?) throws {
-        let fm = FileManager.default
-        let src = p.sourceDir
-        try fm.createDirectory(at: src, withIntermediateDirectories: true)
-        do {
-            try Generator.makefile(p).write(to: src.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
-            try Generator.newSource(p).write(to: src.appendingPathComponent(p.sourceFile), atomically: true, encoding: .utf8)
-            let tmpl = p.target == .win64 ? Paths.framework.appendingPathComponent("template")
-                                          : Paths.framework.appendingPathComponent("mac32/template")
-            for f in (p.target == .win64 ? ["native.txt", "patches.txt"] : ["hle.txt"]) {
-                let s = tmpl.appendingPathComponent(f), d = src.appendingPathComponent(f)
-                if fm.fileExists(atPath: s.path) { try fm.copyItem(at: s, to: d) } else { try "".write(to: d, atomically: true, encoding: .utf8) }
-            }
-            if p.target == .win64 {
-                try fm.createSymbolicLink(atPath: src.appendingPathComponent("orig.exe").path, withDestinationPath: p.sourcePath)
-            } else {
-                let dst = src.appendingPathComponent("orig.bin").path
-                if case .mac32(_, _, true) = BinaryInspector.inspect(URL(fileURLWithPath: p.sourcePath)) {
-                    let r = Runner.capture("lipo -thin i386 \(sh(p.sourcePath)) -output \(sh(dst))")
-                    if r.status != 0 { throw msg("Estrazione della parte i386 non riuscita: \(r.output)") }
-                } else {
-                    try fm.createSymbolicLink(atPath: dst, withDestinationPath: p.sourcePath)
-                }
-            }
-            writeWrapper(p)
-            if let analysisDir {
-                let rep = p.folder.appendingPathComponent("Report")
-                try fm.createDirectory(at: rep, withIntermediateDirectories: true)
-                for f in ["analisi.json", "fattibilita.md"] where fm.fileExists(atPath: analysisDir.appendingPathComponent(f).path) {
-                    try? fm.copyItem(at: analysisDir.appendingPathComponent(f), to: rep.appendingPathComponent(f))
-                }
-            }
-            try "Sorgente/build/\nSorgente/gen/\nSorgente/external/\nSorgente/pgo/\nSorgente/orig.exe\nSorgente/orig.bin\n*.app\nLog/\nFramework\n"
-                .write(to: p.folder.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
-            try p.save()
-            _ = Runner.capture("cd \(sh(src)) && ./rs package")
-            _ = Runner.capture("cd \(sh(p.folder)) && git init -q && git add -A && git -c user.name='Recomp Studio' -c user.email='recompstudio@localhost' commit -qm 'Gioco aggiunto con Recomp Studio'")
-        } catch {
-            try? fm.removeItem(at: p.folder)
-            throw error
-        }
-        reload()
-        selection = .project(p.id)
     }
 
     func writeWrapper(_ p: Project) {
@@ -141,21 +87,12 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Rewrite the Makefile and the managed block of game.c / game32.c from the settings.
+    /// Save the settings, then let the engine rewrite the Makefile and the managed block of game.c (`./rs regen`).
     func regenerate(_ p: Project) {
-        do {
-            try Generator.makefile(p).write(to: p.sourceDir.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
-            let src = p.sourceDir.appendingPathComponent(p.sourceFile)
-            if let old = try? String(contentsOf: src, encoding: .utf8) {
-                let new = Generator.updateSource(old, p)
-                if new == old && !old.contains(Generator.begin) {
-                    self.error = "\(p.sourceFile) non contiene più il blocco di Recomp Studio: le impostazioni vanno cambiate a mano."
-                } else { try new.write(to: src, atomically: true, encoding: .utf8) }
-            } else {
-                try Generator.newSource(p).write(to: src, atomically: true, encoding: .utf8)
-            }
-            update(p)
-        } catch { self.error = error.localizedDescription }
+        update(p)
+        writeWrapper(p)
+        let r = Runner.capture("cd \(sh(p.sourceDir)) && ./rs regen")
+        if r.status != 0 { error = r.output.isEmpty ? "Aggiornamento non riuscito." : r.output }
     }
 
     func delete(_ p: Project) {

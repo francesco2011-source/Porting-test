@@ -19,6 +19,8 @@ final class Runner: ObservableObject {
     @Published private(set) var progress: Double = -1
     @Published private(set) var stage = ""
     @Published private(set) var startedAt: Date?
+    /// From the engine's "@@project <folder>" line (rs.py new).
+    @Published var lastProject: String?
 
     /// Seconds left, from the progress so far (nil until there is enough to go on).
     func remaining(at now: Date) -> TimeInterval? {
@@ -48,6 +50,7 @@ final class Runner: ObservableObject {
 
     func append(_ s: String, _ kind: Line.Kind = .out) {
         for l in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            if l.hasPrefix("@@project ") { lastProject = String(l.dropFirst("@@project ".count)); continue }
             if l.hasPrefix("@@progress ") {
                 let parts = l.dropFirst("@@progress ".count).split(separator: " ", maxSplits: 1)
                 if let f = parts.first.flatMap({ Double($0) }) { progress = f }
