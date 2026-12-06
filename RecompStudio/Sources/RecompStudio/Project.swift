@@ -96,7 +96,7 @@ struct Project: Codable, Identifiable, Hashable {
         default:
             target = .win64
             exe = exeURL.lastPathComponent
-            gameFolder = disc.gameFolder?.path ?? exeURL.deletingLastPathComponent().path
+            gameFolder = exeURL.deletingLastPathComponent().path   // the runtime looks for <game folder>/<exe>
             name = disc.steamFolder ?? base
         }
         steamFolder = disc.steamFolder ?? ""
@@ -111,7 +111,7 @@ struct Project: Codable, Identifiable, Hashable {
         dataName = "\(lower)-recomp"
         logName = "\(appName)-recomp"
         envPrefix = String(appName.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(12))
-        if steamFolder.isEmpty { steamFolder = target == .win64 ? URL(fileURLWithPath: gameFolder).lastPathComponent : "" }
+        if steamFolder.isEmpty && target == .win64 { steamFolder = URL(fileURLWithPath: gameFolder).lastPathComponent }
         winDir = "C:\\Games\\\(steamFolder.isEmpty ? appName : steamFolder)"
         relaunchPrefix = String((exe as NSString).deletingPathExtension.prefix(while: { $0.isLetter || $0.isNumber }))
         if target == .mac32 && prefsDomain.isEmpty { prefsDomain = "com.example.\(appName)" }

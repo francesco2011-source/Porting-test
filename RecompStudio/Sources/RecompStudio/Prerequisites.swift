@@ -91,6 +91,13 @@ enum Requirements {
                             let ok = Paths.exists("/usr/local/lib/libvulkan.1.dylib")
                             return (ok, ok ? "/usr/local/lib/libvulkan.1.dylib" : "non trovato")
                         }, fix: .url("https://vulkan.lunarg.com/sdk/home#mac"), fixLabel: "Scarica"),
+            Requirement(id: "claude", title: "Claude Code",
+                        detail: "Per correggere i bug in automatico (scheda Claude Code di ogni progetto).", level: .recommended,
+                        check: {
+                            let r = Runner.capture("ls ~/.local/bin/claude /opt/homebrew/bin/claude /usr/local/bin/claude 2>/dev/null | head -1; zsh -lc 'command -v claude' 2>/dev/null")
+                            let path = r.output.split(separator: "\n").first.map(String.init) ?? ""
+                            return (!path.isEmpty, path.isEmpty ? "non installato" : path)
+                        }, fix: .terminal("curl -fsSL https://claude.ai/install.sh | bash")),
             Requirement(id: "openssl", title: "OpenSSL 3",
                         detail: "Facoltativo: certificati e DTLS per i giochi online.", level: .optional,
                         check: {

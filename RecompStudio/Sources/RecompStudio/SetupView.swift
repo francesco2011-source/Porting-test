@@ -133,10 +133,12 @@ struct SetupView: View {
         GroupBox("Come funziona") {
             VStack(alignment: .leading, spacing: 8) {
                 step(1, "Completa la configurazione qui sopra (una volta sola).")
-                step(2, "Premi «Nuovo gioco…» e scegli l'eseguibile del gioco che possiedi (.exe Windows a 64 bit, oppure l'app Mac Intel 32-bit).")
-                step(3, "Nel progetto premi «Esegui tutto»: traduzione in C, compilazione arm64 e creazione dell'app.")
-                step(4, "Avvia il gioco. Se qualcosa manca, la scheda «Diagnostica» elenca le funzioni Windows non ancora implementate.")
-                Text("I dati del gioco restano nella tua copia: l'app generata li trova da sola all'avvio. I giochi Mac 32-bit richiedono di collegare a mano gli hook del motore in game32.c.")
+                step(2, "«Nuovo gioco…»: trascina l'.exe, l'app Mac o la cartella del gioco. L'analisi automatica produce un report di fattibilità.")
+                step(3, "«Genera progetto», poi nella scheda Build «Compila tutto»: traduzione in C e compilazione arm64.")
+                step(4, "La scheda Errori spiega in italiano cosa non va, sia nella build sia all'avvio del gioco.")
+                step(5, "La scheda Claude Code prepara un pacchetto con tutto il contesto e avvia Claude Code, che corregge, ricompila e ritesta da solo.")
+                step(6, "In Fix & test vedi lo storico dei test, cosa è migliorato e i file modificati; puoi ritestare quando vuoi.")
+                Text("I dati del gioco restano nella tua copia: l'app generata li trova da sola all'avvio. I giochi Mac 32-bit richiedono di collegare gli hook del motore in game32.c (Claude Code può aiutare).")
                     .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
             }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
         }

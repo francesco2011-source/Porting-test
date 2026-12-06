@@ -13,6 +13,21 @@ jobs:
       - name: Build app
         working-directory: RecompStudio
         run: ./build_app.sh
+      - name: Check the Python engine
+        working-directory: RecompStudio
+        run: python3 -m py_compile Tools/*.py
+      - name: Smoke test (launch for a few seconds, take a screenshot)
+        working-directory: RecompStudio
+        run: |
+          "build/Recomp Studio.app/Contents/MacOS/RecompStudio" &
+          PID=$!
+          sleep 12
+          screencapture -x build/screenshot.png || true
+          kill -0 $PID && echo "still running" && kill $PID
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: RecompStudio/build/screenshot.png
       - name: Zip
         working-directory: RecompStudio/build
         run: ditto -c -k --keepParent "Recomp Studio.app" RecompStudio.zip

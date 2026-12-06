@@ -31,7 +31,7 @@ final class Store: ObservableObject {
     }
 
     /// Create the project folder: Makefile, source, link to the game's executable.
-    func create(_ p: Project) throws {
+    func create(_ p: Project, analysisDir: URL? = nil) throws {
         let fm = FileManager.default
         guard Paths.frameworkReady else { throw msg("Prima scarica Recomp-Framework (sezione Configurazione).") }
         guard !fm.fileExists(atPath: p.folder.path) else { throw msg("Esiste già un progetto chiamato \(p.appName).") }
@@ -57,8 +57,22 @@ final class Store: ObservableObject {
                     try fm.createSymbolicLink(atPath: dst, withDestinationPath: p.sourcePath)
                 }
             }
-            try "build/\ngen/\nexternal/\npgo/\n".write(to: p.folder.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+            try "build/\ngen/\nexternal/\npgo/\norig.exe\norig.bin\n.recomp/runs/\n.recomp/*.log\n.recomp/*.part\n"
+                .write(to: p.folder.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+            let rs = p.folder.appendingPathComponent("rs")
+            try Engine.wrapper().write(to: rs, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rs.path)
+            let dot = p.folder.appendingPathComponent(".recomp")
+            try fm.createDirectory(at: dot, withIntermediateDirectories: true)
+            if let analysisDir {
+                for f in ["analysis.json", "REPORT.md"] {
+                    let s = analysisDir.appendingPathComponent(f)
+                    if fm.fileExists(atPath: s.path) { try? fm.copyItem(at: s, to: dot.appendingPathComponent(f)) }
+                }
+            }
             try p.save()
+            // a git repository, so every change (yours or Claude Code's) can be seen and undone
+            _ = Runner.capture("cd \(sh(p.folder)) && git init -q && git add -A && git -c user.name='Recomp Studio' -c user.email='recompstudio@localhost' commit -qm 'Progetto generato da Recomp Studio'")
         } catch {
             try? fm.removeItem(at: p.folder)
             throw error
@@ -82,6 +96,17 @@ final class Store: ObservableObject {
             }
             update(p)
         } catch { self.error = error.localizedDescription }
+    }
+
+    /// Projects made before the engine existed (or after moving the workspace) get the ./rs wrapper.
+    func ensureEngine(_ p: Project) {
+        Engine.sync()
+        let rs = p.folder.appendingPathComponent("rs")
+        let want = Engine.wrapper()
+        if (try? String(contentsOf: rs, encoding: .utf8)) != want {
+            try? want.write(to: rs, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rs.path)
+        }
     }
 
     func delete(_ p: Project) {

@@ -11,7 +11,7 @@ struct RecompStudioApp: App {
                 .environmentObject(store)
                 .environmentObject(runner)
                 .frame(minWidth: 1000, minHeight: 680)
-                .onAppear { store.reload() }
+                .onAppear { Engine.sync(); store.reload() }
         }
         .windowToolbarStyle(.unified)
         .commands {
