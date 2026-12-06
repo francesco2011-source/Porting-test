@@ -726,6 +726,7 @@ def analyze(path, fw, deep=False, binary=None, extract_to=None):
             label = {"win32": "Windows 32-bit", "winarm64": "Windows ARM64", "mac64": "Mac 64-bit", "mac-other": "Mac (non Intel 32-bit)",
                      "dos": "DOS", "win-other": "Windows (altra architettura)"}.get(k, "Formato sconosciuto")
             why = {"win32": "I giochi Windows a 32 bit usano il target win32 del framework, ancora sperimentale e non gestito da Recomp Studio. Cerca la versione a 64 bit del gioco.",
+                   "winarm64": "È la versione per Windows ARM64: Recomp-Framework traduce codice x86-64. Scarica la versione Windows x64 (spesso «win64» o «x64») del gioco.",
                    "mac64": "È già un'app Mac a 64 bit: se è Intel, gira con Rosetta senza bisogno di ricompilarla.",
                    }.get(k, "Recomp-Framework traduce eseguibili Windows x86-64 e Mac Intel 32-bit.")
             r = dict(kind=k, kind_label=label, factors=[factor("block", "Formato non supportato: " + label, why, 100, "format")])

@@ -25,13 +25,14 @@ case $G in
   woof)        gh_get fabiangreffrath/woof '*win64*.zip' && unpack Woof*win64*.zip "$D"; freedoom "$(dirname "$(find "$D" -iname 'woof.exe' | head -1)")";;
   gzdoom)      gh_get ZDoom/gzdoom '*windows*.zip' '*Windows*.zip' '*win64*.zip' 'gzdoom-*.zip' || gh_get UZDoom/UZDoom '*windows*.zip' '*Windows*.zip'
                unpack "$(ls -t *zdoom*.zip *ZDoom*.zip 2>/dev/null | head -1)" "$D"; freedoom "$(dirname "$(find "$D" -iname '*zdoom.exe' | head -1)")";;
-  vkquake)     gh_get Novum/vkQuake '*win64*.zip' '*windows*.zip' && unpack "$(ls -t vkquake*.zip vkQuake*.zip 2>/dev/null | head -1)" "$D"
+  vkquake)     gh_get Novum/vkQuake '*win64*.zip' '*windows*x64*.zip' '*x64*.zip' '*windows*.zip' && unpack "$(ls -t vkquake*.zip vkQuake*.zip 2>/dev/null | grep -iv arm | head -1)" "$D"
                # LibreQuake: free replacement data
                gh_get lavenderdotpet/LibreQuake 'full.zip' '*full*.zip' '*.zip' && mkdir -p "$GAMES/_lq" && unpack "$(ls -t *.zip | grep -iv vkquake | head -1)" "$GAMES/_lq" \
                  && Q=$(dirname "$(find "$D" -iname 'vkquake.exe' | head -1)") && P=$(find "$GAMES/_lq" -iname 'pak0.pak' | head -1) && [ -n "$P" ] && cp -R "$(dirname "$P")" "$Q/id1";;
   yquake2)     L=$(curl -fsSL https://deponie.yamagi.org/quake2/windows/ | grep -oE 'href="[^"]+"' | sed 's/href="//; s/"$//')
                echo "yquake2, elenco:"; echo "$L" | tail -15
                V=$(echo "$L" | grep -iE '\.zip$' | grep -iE 'win.?64|x64|amd64' | sort -V | tail -1)
+               [ -n "$V" ] || V=$(echo "$L" | grep -E '^quake2-[0-9][0-9a-z.]*\.zip$' | grep -v RC | sort -V | tail -1)
                [ -n "$V" ] || { SUB=$(echo "$L" | grep -iE '^(x64|win64|amd64)/?$' | head -1); [ -n "$SUB" ] && V="$SUB$(curl -fsSL "https://deponie.yamagi.org/quake2/windows/$SUB" | grep -oE 'href="[^"]+\.zip"' | sed 's/href="//; s/"$//' | sort -V | tail -1)"; }
                echo "yquake2: $V"
                if [ -n "$V" ] && curl -fL "https://deponie.yamagi.org/quake2/windows/${V#/}" -o yq2.zip; then unpack yq2.zip "$D"

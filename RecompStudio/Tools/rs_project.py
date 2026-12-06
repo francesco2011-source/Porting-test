@@ -380,7 +380,8 @@ def new(path, workspace, fw, name=None, analysis_dir=None, log=print):
     else:
         a = rs_analyze.analyze(path, fw, extract_to=os.path.join(workspace, "Installer"))
     if a["kind"] not in ("win64", "mac32") or not a.get("binary"):
-        raise RuntimeError("%s: %s" % (a.get("kind_label") or a["kind"], a.get("verdict_detail", "non supportato")))
+        block = [f for f in a.get("factors", []) if f.get("severity") == "block"]
+        raise RuntimeError("%s: %s" % (a.get("kind_label") or a["kind"], block[0]["detail"] if block else a.get("verdict_detail", "non supportato")))
     exe = a["binary"]
     p = derive(exe, a, name)
     problems = []
