@@ -2,9 +2,8 @@ name: Recomp Studio experiments (open-source games)
 
 # Each open-source game goes through Recomp Studio's engine as the app would run it: analysis, project, ARM64 build,
 # a timed run, readable errors and the Claude Code package. Results are printed in the job logs.
+# Started by hand (Actions › Run workflow): a full round takes several hours.
 on:
-  push:
-    paths: ["RecompStudio/Tools/**", "RecompStudio/Tests/experiments/**", ".github/workflows/recomp-experiments.yml"]
   workflow_dispatch:
 
 env:
@@ -35,7 +34,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           export RS_PYTHON=$(which python3.13)
-          RecompStudio/Tests/experiments/setup.sh
+          tests/experiments/setup.sh
           /bin/zsh $RS_WORKSPACE/tools/install/kktools.sh
           /bin/zsh $RS_WORKSPACE/tools/install/vulkansdk.sh
       - name: Build the Vulkan driver
@@ -73,10 +72,10 @@ jobs:
           path: /Users/runner/RecompStudio/Giochi/_driver/Sorgente/build/kosmickrisp
           key: kosmickrisp-v1
       - name: Workspace
-        run: RS_PYTHON=$(which python3.13) RecompStudio/Tests/experiments/setup.sh
+        run: RS_PYTHON=$(which python3.13) tests/experiments/setup.sh
       - name: Download ${{ matrix.game }}
         run: |
           brew list sevenzip >/dev/null 2>&1 || brew install sevenzip >/dev/null 2>&1 || true
-          RecompStudio/Tests/experiments/fetch.sh ${{ matrix.game }}
+          tests/experiments/fetch.sh ${{ matrix.game }}
       - name: Experiment ${{ matrix.game }}
-        run: RecompStudio/Tests/experiments/run.sh ${{ matrix.game }} "${{ matrix.name }}"
+        run: tests/experiments/run.sh ${{ matrix.game }} "${{ matrix.name }}"

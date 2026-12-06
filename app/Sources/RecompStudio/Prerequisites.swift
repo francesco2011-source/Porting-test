@@ -1,7 +1,7 @@
 import Foundation
 
 /// One thing the framework needs on this Mac: how to check it and how the app installs it (no Terminal):
-/// the scripts are Tools/install/*.sh, the same ones CI runs.
+/// the scripts are scripts/install/*.sh in the repository, the same ones CI runs.
 struct Requirement: Identifiable {
     enum Need { case always, vulkan, optional }
     let id: String
@@ -18,6 +18,9 @@ enum Requirements {
 
     static func all() -> [Requirement] {
         let fw = Paths.framework
+        // With the Python included in the app, Homebrew is only needed for the Vulkan driver and the optional tools.
+        let included = Engine.bundledPython != nil
+        let wsPython = Paths.workspace.appendingPathComponent("python/bin/python3").path
         return [
             Requirement(id: "arm64", title: "Mac con Apple Silicon", detail: "Le app generate sono arm64 native.", need: .always,
                         check: { (Runner.capture("sysctl -n hw.optional.arm64").output == "1", Runner.capture("sysctl -n machdep.cpu.brand_string").output) },
@@ -25,13 +28,24 @@ enum Requirements {
             Requirement(id: "clt", title: "Strumenti per sviluppatori di Apple", detail: "Compilatore, make e git.", need: .always,
                         check: { let r = Runner.capture("xcode-select -p"); return (r.status == 0, r.status == 0 ? "installati" : "mancano") },
                         install: Engine.installCommand("clt")),
-            Requirement(id: "brew", title: "Homebrew", detail: "Installa Python e gli strumenti del driver Vulkan.", need: .always,
+            Requirement(id: "brew", title: "Homebrew",
+                        detail: included ? "Installa gli strumenti del driver Vulkan e quelli facoltativi." : "Installa Python e gli strumenti del driver Vulkan.",
+                        need: included ? .vulkan : .always,
                         check: { (Paths.exists(brew), Paths.exists(brew) ? "installato" : "manca") },
                         install: Engine.installCommand("brew")),
-            Requirement(id: "python", title: "Python 3.13", detail: "Per il traduttore del framework.", need: .always,
-                        check: { let r = Runner.capture("/opt/homebrew/bin/python3.13 --version"); return (r.status == 0, r.status == 0 ? r.output : "manca") },
+            Requirement(id: "python", title: "Python 3.13",
+                        detail: included ? "Per il traduttore del framework: incluso nell'app." : "Per il traduttore del framework.", need: .always,
+                        check: {
+                            for py in [wsPython, "/opt/homebrew/bin/python3.13"] where Paths.exists(py) {
+                                let r = Runner.capture("\(sh(py)) --version")
+                                if r.status == 0 { return (true, r.output) }
+                            }
+                            return (false, included ? "da copiare dall'app" : "manca")
+                        },
                         install: Engine.installCommand("python")),
-            Requirement(id: "framework", title: "Recomp-Framework", detail: "Il traduttore e il runtime, in \(fw.path).", need: .always,
+            Requirement(id: "framework", title: "Recomp-Framework",
+                        detail: "Il traduttore e il runtime, in \(fw.path)" + (Engine.resources.map { Paths.exists($0.appendingPathComponent("Recomp-Framework.bundle").path) } == true ? " (incluso nell'app, aggiornato quando c'è rete)." : "."),
+                        need: .always,
                         check: {
                             guard Paths.frameworkReady else { return (false, "da scaricare") }
                             let r = Runner.capture("git -C \(sh(fw)) log -1 --format='%h · %cr'")

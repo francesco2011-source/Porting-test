@@ -1,0 +1,89 @@
+name: Recomp Studio (macOS app)
+
+# Builds the app with everything inside (engine, install scripts, a ready Python, the Recomp-Framework), checks that a
+# fresh workspace installs from it without network, takes the screenshots of docs/, makes Recomp Studio.dmg and, on
+# main, publishes it as a Release.
+on:
+  push:
+    paths: ["app/**", "engine/**", "scripts/**", "tests/fixture/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15   # Apple Silicon
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      RS_VERSION: 1.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the Python engine and the scripts
+        run: python3 -m py_compile engine/*.py tests/experiments/*.py && for f in scripts/*.sh scripts/install/*.sh tests/experiments/*.sh; do bash -n $f; done
+
+      - name: Build the app (with Python and Recomp-Framework included)
+        run: scripts/build_app.sh --full
+
+      - name: First setup from the app, without network
+        run: |
+          R="build/Recomp Studio.app/Contents/Resources"
+          WS=$RUNNER_TEMP/ws
+          export RS_WORKSPACE=$WS RS_BUNDLE="$PWD/$R" RS_NONINTERACTIVE=1 HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
+          /bin/zsh "$R/tools/install/python.sh"
+          /bin/zsh "$R/tools/install/venv.sh"
+          /bin/zsh "$R/tools/install/framework.sh"
+          test -f $WS/Recomp-Framework/recomp.mk
+          git -C $WS/Recomp-Framework log --oneline -6
+          "$WS/venv/bin/python3" "$R/tools/rs_analyze.py" --help >/dev/null
+
+      - name: Smoke test with a sample game (launch, screenshots)
+        run: |
+          mkdir -p ~/RecompStudio/Recomp-Framework ~/RecompStudio/Giochi
+          touch ~/RecompStudio/Recomp-Framework/recomp.mk
+          cp -R tests/fixture/TestGame ~/RecompStudio/Giochi/
+          (cd ~/RecompStudio/Giochi/TestGame/Sorgente && python3 "$GITHUB_WORKSPACE/engine/rs.py" package && ls ..)
+          SNAP=$(mktemp -d)
+          RS_APPEARANCE=dark RS_SNAPSHOT=$SNAP RS_SCREENS=setup,newgame,build,building,errors,claude,report \
+            "build/Recomp Studio.app/Contents/MacOS/RecompStudio" &
+          PID=$!
+          for s in setup newgame build building errors claude report; do
+            for i in $(seq 1 120); do [ -f $SNAP/$s.ready ] && break; sleep 0.5; done
+            if [ -f $SNAP/$s.ready ]; then
+              read X Y W H < $SNAP/$s.ready
+              screencapture -x -R$X,$Y,$W,$H $SNAP/$s.png || true
+              sips --resampleWidth 1100 $SNAP/$s.png --out $SNAP/$s-small.png >/dev/null || cp $SNAP/$s.png $SNAP/$s-small.png
+              echo "SHOT-$s-BEGIN"; base64 -i $SNAP/$s-small.png; echo "SHOT-$s-END"
+            else
+              echo "no screen $s"
+            fi
+            touch $SNAP/$s.done
+          done
+          sleep 3
+          kill -0 $PID 2>/dev/null && kill $PID || true
+
+      - name: Make Recomp Studio.dmg
+        run: scripts/make_dmg.sh "build/Recomp Studio.app" build/RecompStudio.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RecompStudio-dmg
+          path: build/RecompStudio.dmg
+
+      - name: Publish the Release (main only)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          **Scarica \`RecompStudio.dmg\`** qui sotto, aprilo e trascina Recomp Studio in Applicazioni.
+
+          La prima volta: clic destro sull'app › **Apri** › **Apri** (l'app non è firmata con un account sviluppatore
+          Apple). Poi nella pagina Configurazione premi **Installa tutto**.
+
+          Inclusi: motore di Recomp Studio, Python 3.13 con capstone e lief, Recomp-Framework con le patch di
+          Recomp Studio. Versione $RS_VERSION, commit ${GITHUB_SHA::7}.
+          EOF
+          gh release create "v$RS_VERSION" build/RecompStudio.dmg --target "$GITHUB_SHA" \
+            --title "Recomp Studio $RS_VERSION" --notes-file notes.md --latest

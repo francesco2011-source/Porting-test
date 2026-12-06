@@ -1,1 +1,5 @@
 __pycache__/
+.build/
+.swiftpm/
+/build/
+.DS_Store

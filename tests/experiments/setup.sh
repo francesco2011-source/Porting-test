@@ -3,7 +3,7 @@
 set -e
 R=$(cd "$(dirname "$0")/../.." && pwd)
 WS=${RS_WORKSPACE:-$HOME/RecompStudio}; mkdir -p "$WS/tools" "$WS/Giochi"
-cp "$R"/Tools/*.py "$WS/tools/"; cp -R "$R/Tools/install" "$WS/tools/"
+cp "$R"/engine/*.py "$WS/tools/"; cp -R "$R/scripts/install" "$WS/tools/"
 export RS_WORKSPACE=$WS RS_NONINTERACTIVE=1
 /bin/zsh "$WS/tools/install/framework.sh"
 /bin/zsh "$WS/tools/install/venv.sh"

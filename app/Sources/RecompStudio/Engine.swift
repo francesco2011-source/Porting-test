@@ -1,46 +1,60 @@
 import Foundation
 
-/// The Python engine (Tools/*.py): feasibility analysis and the per-project `rs` tool, shared with Claude Code.
+/// The Python engine (engine/*.py in the repository): feasibility analysis and the per-project `rs` tool, shared with Claude Code.
 enum Engine {
     static var toolsDir: URL { Paths.workspace.appendingPathComponent("tools") }
     static var analyzeScript: URL { toolsDir.appendingPathComponent("rs_analyze.py") }
     static var rsScript: URL { toolsDir.appendingPathComponent("rs.py") }
 
-    /// The scripts shipped with the app: Contents/Resources/tools, or Tools/ next to the sources when run with `swift run`.
-    static var bundled: URL? {
-        if let r = Bundle.main.resourceURL?.appendingPathComponent("tools"), Paths.exists(r.appendingPathComponent("rs.py").path) { return r }
-        let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Tools")
+    /// What the app carries in Contents/Resources: tools/ (the engine and install/), python/ (a ready Python with
+    /// capstone and lief) and Recomp-Framework.bundle (the framework with Recomp Studio's patches, as a git bundle).
+    /// Run with `swift run`, the engine and the install scripts come from the repository (engine/, scripts/install/).
+    static var resources: URL? { Bundle.main.resourceURL }
+    static var repo: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+    }
+    static var bundledEngine: URL? {
+        if let r = resources?.appendingPathComponent("tools"), Paths.exists(r.appendingPathComponent("rs.py").path) { return r }
+        let src = repo.appendingPathComponent("engine")
         return Paths.exists(src.appendingPathComponent("rs.py").path) ? src : nil
+    }
+    static var bundledInstall: URL? {
+        if let r = resources?.appendingPathComponent("tools/install"), Paths.exists(r.path) { return r }
+        let src = repo.appendingPathComponent("scripts/install")
+        return Paths.exists(src.path) ? src : nil
+    }
+    /// The Python included in the app, if this build has one.
+    static var bundledPython: URL? {
+        guard let p = resources?.appendingPathComponent("python"), Paths.exists(p.appendingPathComponent("bin/python3").path) else { return nil }
+        return p
     }
 
     /// Copy the bundled scripts into the workspace, so projects (and Claude Code) find them at a stable path.
     static func sync() {
-        guard let src = bundled else { return }
         let fm = FileManager.default
-        try? fm.createDirectory(at: toolsDir, withIntermediateDirectories: true)
-        for f in (try? fm.contentsOfDirectory(atPath: src.path)) ?? [] where f.hasSuffix(".py") {
-            let s = src.appendingPathComponent(f), d = toolsDir.appendingPathComponent(f)
-            if fm.contentsEqual(atPath: s.path, andPath: d.path) { continue }
-            try? fm.removeItem(at: d)
-            try? fm.copyItem(at: s, to: d)
-        }
-        // install scripts (install/*.sh), run by the Configurazione page, and the framework patches they apply
-        for sub in ["install", "install/fwpatches"] {
-            let si = src.appendingPathComponent(sub), di = toolsDir.appendingPathComponent(sub)
+        func copy(_ si: URL, _ di: URL, _ ok: (String) -> Bool) {
             try? fm.createDirectory(at: di, withIntermediateDirectories: true)
-            for f in (try? fm.contentsOfDirectory(atPath: si.path)) ?? [] where f.hasSuffix(".sh") || f.hasSuffix(".patch") {
+            for f in (try? fm.contentsOfDirectory(atPath: si.path)) ?? [] where ok(f) {
                 let s = si.appendingPathComponent(f), d = di.appendingPathComponent(f)
                 if fm.contentsEqual(atPath: s.path, andPath: d.path) { continue }
                 try? fm.removeItem(at: d)
                 try? fm.copyItem(at: s, to: d)
             }
         }
+        if let e = bundledEngine { copy(e, toolsDir) { $0.hasSuffix(".py") } }
+        // install scripts (install/*.sh), run by the Configurazione page, and the framework patches they apply
+        if let i = bundledInstall {
+            copy(i, toolsDir.appendingPathComponent("install")) { $0.hasSuffix(".sh") }
+            copy(i.appendingPathComponent("fwpatches"), toolsDir.appendingPathComponent("install/fwpatches")) { $0.hasSuffix(".patch") }
+        }
     }
 
     /// The command that runs one of the install scripts (install/<name>.sh).
     static func installCommand(_ name: String) -> String {
-        "RS_WORKSPACE=\(sh(Paths.workspace)) /bin/zsh \(sh(toolsDir.appendingPathComponent("install/\(name).sh")))"
+        var env = "RS_WORKSPACE=\(sh(Paths.workspace))"
+        if let r = resources { env += " RS_BUNDLE=\(sh(r))" }   // python/ and Recomp-Framework.bundle, when the app has them
+        return "\(env) /bin/zsh \(sh(toolsDir.appendingPathComponent("install/\(name).sh")))"
     }
 
     static var python: String { Paths.exists(Paths.venvPython.path) ? Paths.venvPython.path : "/usr/bin/python3" }
