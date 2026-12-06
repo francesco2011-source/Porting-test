@@ -17,18 +17,65 @@ cd RecompStudio
 ./build_app.sh --install
 ```
 
-## Cosa fa
+## Il flusso
+
+```
+Trascina .exe / app / cartella del gioco
+        ↓
+Analisi automatica            (rs_analyze.py)
+        ↓
+Report di fattibilità         verdetto Facile / Media / Difficile / Molto difficile / Non fattibile, punteggio 0–100
+        ↓
+Generazione progetto          Makefile, game.c, ./rs, repository git
+        ↓
+Build ARM64                   ./rs build  (traduzione + compilazione + .app)
+        ↓
+Log errori leggibili          scheda Errori, .recomp/ERRORS.md
+        ↓
+Pacchetto per Claude Code     CLAUDE.md, .recomp/TASK.md, .claude/settings.json
+        ↓
+Fix, rebuild, test            ./rs test: storico, problemi risolti/nuovi, modifiche git
+```
+
+**Analisi.** Trova da solo l'eseguibile giusto in una cartella e controlla: formato (Windows x86-64 o Mac Intel
+32-bit), motore (Unity, Unreal, …), API grafica (Vulkan e OpenGL supportate; Direct3D no), DRM e protezioni (SteamStub,
+packer, codice cifrato), anti-cheat, .NET/Mono, DLL del gioco da tradurre, dimensione. Confronta ogni funzione importata
+con quelle che il runtime del framework implementa davvero (letto dal sorgente) e calcola la copertura. Con «Analisi
+approfondita» disassembla il codice cercando istruzioni non supportate (AVX, SSE4.2 stringa).
+
+**Errori leggibili.** Il log di build e quello del gioco diventano un elenco ordinato per gravità, ciascuno con una
+spiegazione in italiano e il punto da correggere: errori di compilazione (con il codice attorno), simboli mancanti,
+traduttore fermato, istruzioni non supportate, funzioni Windows mancanti, DLL e componenti COM mancanti, crash (con
+segnale, funzione e stack), codice non tradotto, shader.
+
+**Claude Code.** `./rs handoff` scrive `CLAUDE.md` (percorsi, comandi, dove vanno le correzioni nel runtime, nel
+traduttore o nel progetto, regole), l'obiettivo della sessione e i permessi (`./rs` e `make` consentiti, `make clean` e i
+file del gioco vietati). L'app avvia `claude` nel Terminale sulla cartella del progetto con accesso al framework. Claude
+lavora a cicli: correggi → `./rs test` → confronta con `./rs history`, e annota tutto in `.recomp/NOTES.md`.
+
+**Fix & test.** Ricompila e testa con un clic (durata e opzioni di diagnostica a scelta), storico con esito, frame
+catturato, problemi risolti e nuovi, file modificati nel progetto e nel framework, diff e checkpoint git.
+
+### `./rs` (in ogni progetto, usato da app e Claude Code)
+
+| Comando | |
+|---|---|
+| `./rs analyze [--deep]` | report di fattibilità → `.recomp/REPORT.md` |
+| `./rs build [--clean]` | traduce se serve, compila, crea l'app → `.recomp/build.log`, errori leggibili |
+| `./rs run [--seconds N] [VAR=val…]` | avvia il gioco per N secondi, raccoglie log, frame ed errori → `.recomp/runs/<ora>/` |
+| `./rs test` | build + run |
+| `./rs errors` | errori leggibili dell'ultima build e dell'ultimo test |
+| `./rs history` | tutti i test, con problemi risolti/nuovi |
+| `./rs handoff` | pacchetto per Claude Code |
+
+### Altre sezioni
 
 | Sezione | |
 |---|---|
-| **Configurazione** | Controlla e installa i requisiti: Command Line Tools, Homebrew, Python 3.13, ambiente Python con `capstone==5.0.6` e `lief==0.16.6`, Recomp-Framework (clonato in `~/RecompStudio`), strumenti per il driver Vulkan, Vulkan SDK, Rosetta, OpenSSL. Pulsante «Installa tutto». |
-| **Nuovo gioco** | Trascini l'`.exe` (Windows x86-64) o l'app Mac Intel 32-bit. Riconosce il formato, trova cartella Steam e App ID, estrae la parte i386 dai binari universali, calcola l'intervallo `__text`, e genera `Makefile`, `game.c`/`game32.c` e i file di supporto. |
-| **Compila** | I passaggi del framework come schede: driver Vulkan (`make kosmickrisp`, riutilizzabile tra progetti), traduzione (`make gen`), compilazione e app (`make app`), verifica istruzioni (`make fuzz`). «Esegui tutto», console in tempo reale, interruzione. |
-| **Impostazioni** | Tutti i campi di `RtGame` / `Rt32Game` come modulo. Salvando si riscrive solo il blocco gestito di `game.c`: il codice scritto a mano resta. |
-| **Avvio** | Avvia il gioco con l'output in console e le opzioni di diagnostica del runtime (`RT_FPS`, `RT_STRICT`, `RT_WATCHDOG`, `RT32_HUD`, …). |
-| **Diagnostica** | Elenca le funzioni Windows (o i metodi Cocoa) non implementate, lette dalla console e dal log in `~/Library/Logs`. |
-| **Simboli** (Mac 32-bit) | Elenco filtrabile delle funzioni dell'eseguibile, per trovare i punti d'ingresso del motore da usare negli hook. |
-| **Steam (NSR)** | Installa NightSight Recomp e collega un'app al suo gioco in Steam (serve NotProton). |
+| **Configurazione** | Controlla e installa i requisiti: Command Line Tools, Homebrew, Python 3.13 con `capstone` e `lief`, Recomp-Framework, strumenti e SDK Vulkan, Rosetta, Claude Code, OpenSSL. |
+| **Impostazioni** | Tutti i campi di `RtGame` / `Rt32Game`. Salvando si riscrive solo il blocco gestito di `game.c`. |
+| **Simboli** (Mac 32-bit) | Funzioni dell'eseguibile, per trovare i punti d'ingresso del motore. |
+| **Steam (NSR)** | Collega l'app al suo gioco in Steam (serve NotProton). |
 
 ## Limiti
 
@@ -44,7 +91,10 @@ RecompStudio/
   Package.swift              pacchetto Swift (macOS 14+)
   build_app.sh               crea "Recomp Studio.app" (icona, Info.plist, firma ad hoc)
   Resources/                 Info.plist, generatore dell'icona
+  Tools/rs_analyze.py        analisi di fattibilità (solo libreria standard; capstone facoltativo)
+  Tools/rs.py                build, test, errori leggibili, storico, pacchetto per Claude Code
   Sources/RecompStudio/
+    Engine.swift             collegamento con il motore Python e modelli dei suoi JSON
     Runner.swift             esecuzione dei comandi con output in streaming
     Prerequisites.swift      controlli e installazioni
     BinaryInspector.swift    riconoscimento PE / Mach-O, __text, Steam
