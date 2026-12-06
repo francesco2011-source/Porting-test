@@ -13,6 +13,10 @@ env:
   GAMES: /Users/runner/Games
   GH_TOKEN: ${{ github.token }}
 
+concurrency:
+  group: experiments-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   driver:
     # KosmicKrisp (Vulkan on Metal), built once with the app's own install scripts and cached for the Vulkan games
