@@ -105,6 +105,11 @@ def parse_build(text):
 
 CRASH_SIG = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV"}
 
+def undecorate(t):
+    """'.?AVruntime_error@std@@' -> 'std::runtime_error' (simple MSVC type names)."""
+    m = re.match(r"\.\?A[VU](.+?)@@$", t)
+    return "::".join(reversed(m.group(1).split("@"))) if m else t
+
 def parse_run(text):
     errs = []
     lines = text.splitlines()
@@ -134,12 +139,16 @@ def parse_run(text):
             ctx = [x for x in lines[max(0, i - 3):i + 5] if "native pc" in x or "native lr" in x or "stack:" in x or "rax=" in x]
             regs = " ".join(ctx)
             if sig == 6 and "rcx=e06d7363" in regs:   # RaiseException(0xE06D7363, ...) that nothing caught: MSVC C++ throw
-                errs.append(E("blocker", "eccezione c++", "Eccezione C++ non gestita (codice 0xE06D7363)", where="lanciata dalla funzione del gioco " + m.group(3),
+                eh = [x.strip() for x in lines[max(0, i - 12):i] if "[eh] C++ exception type" in x or "[eh] what()" in x]
+                types = [x.split(": ", 1)[1] for x in eh if "exception type" in x]
+                what = next((x.split("what(): ", 1)[1] for x in eh if "what()" in x), "")
+                title = "Eccezione C++ non gestita" + (" %s" % undecorate(types[0]) if types else " (codice 0xE06D7363)") + (": «%s»" % what if what else "")
+                errs.append(E("blocker", "eccezione c++", title, where="lanciata dalla funzione del gioco " + m.group(3),
                               hint="Il gioco ha lanciato un'eccezione C++ e nessun catch l'ha presa: quasi sempre è la conseguenza di un errore "
                                    "precedente (una funzione mancante che ha restituito 0, un file non trovato, la grafica che non parte). "
                                    "Guarda gli avvisi qui sotto e la fine del log. Il tipo dell'eccezione è nel ThrowInfo passato a RaiseException "
                                    "(quarto argomento, gli argomenti dell'eccezione); try/catch tradotti sono in runtime/cxxeh.c.",
-                              raw=[l] + ctx, key="cxx|%s" % m.group(3))); continue
+                              raw=eh + [l] + ctx, key="cxx|%s" % m.group(3))); continue
             errs.append(E("blocker", "crash", "%s su indirizzo %s" % (CRASH_SIG.get(sig, "segnale %d" % sig), m.group(2)),
                           where="funzione del gioco " + m.group(3),
                           hint="Il gioco è andato in crash. Le righe 'native pc' dicono se è successo nel runtime (bug di una funzione Windows) o nel codice tradotto. "
