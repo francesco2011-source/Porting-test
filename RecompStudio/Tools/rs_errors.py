@@ -132,6 +132,14 @@ def parse_run(text):
         if m:
             sig = int(m.group(1))
             ctx = [x for x in lines[max(0, i - 3):i + 5] if "native pc" in x or "native lr" in x or "stack:" in x or "rax=" in x]
+            regs = " ".join(ctx)
+            if sig == 6 and "rcx=e06d7363" in regs:   # RaiseException(0xE06D7363, ...) that nothing caught: MSVC C++ throw
+                errs.append(E("blocker", "eccezione c++", "Eccezione C++ non gestita (codice 0xE06D7363)", where="lanciata dalla funzione del gioco " + m.group(3),
+                              hint="Il gioco ha lanciato un'eccezione C++ e nessun catch l'ha presa: quasi sempre è la conseguenza di un errore "
+                                   "precedente (una funzione mancante che ha restituito 0, un file non trovato, la grafica che non parte). "
+                                   "Guarda gli avvisi qui sotto e la fine del log. Il tipo dell'eccezione è nel ThrowInfo passato a RaiseException "
+                                   "(quarto argomento, gli argomenti dell'eccezione); try/catch tradotti sono in runtime/cxxeh.c.",
+                              raw=[l] + ctx, key="cxx|%s" % m.group(3))); continue
             errs.append(E("blocker", "crash", "%s su indirizzo %s" % (CRASH_SIG.get(sig, "segnale %d" % sig), m.group(2)),
                           where="funzione del gioco " + m.group(3),
                           hint="Il gioco è andato in crash. Le righe 'native pc' dicono se è successo nel runtime (bug di una funzione Windows) o nel codice tradotto. "
