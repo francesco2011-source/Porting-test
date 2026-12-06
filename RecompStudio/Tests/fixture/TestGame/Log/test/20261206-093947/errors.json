@@ -1,0 +1,13 @@
+[
+ {
+  "severity": "warning",
+  "category": "funzione mancante",
+  "title": "user32.dll!WaitForInputIdle",
+  "detail": "",
+  "hint": "Il gioco ha chiamato una funzione user32.dll che il runtime non implementa (ha ricevuto 0). Va scritta come void I_user32_dll_WaitForInputIdle(CPU *c) nel runtime del framework.",
+  "where": "",
+  "raw": [],
+  "count": 1,
+  "key": "unimpl|user32.dll!WaitForInputIdle"
+ }
+]

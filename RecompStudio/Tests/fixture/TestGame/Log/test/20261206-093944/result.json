@@ -1,0 +1,12 @@
+{
+ "time": "20261206-093944",
+ "seconds": 3.0,
+ "status": -15,
+ "timed_out": true,
+ "crashed": false,
+ "frame_captured": false,
+ "outcome": "ancora in esecuzione dopo 3 s",
+ "errors": 1,
+ "blockers": 0,
+ "missing": 1
+}

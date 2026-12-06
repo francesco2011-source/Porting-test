@@ -40,7 +40,7 @@ enum Engine {
     static func wrapper() -> String {
         """
         #!/bin/zsh
-        # Recomp Studio project tool: ./rs status | analyze | build | run | test | errors | handoff | history
+        # Recomp Studio: ./rs build | run | test | errors | history | analyze | package | status (from this Sorgente folder)
         PY=\(sh(Paths.venvPython))
         [[ -x "$PY" ]] || PY=python3
         exec "$PY" \(sh(rsScript)) "$@"
@@ -123,21 +123,27 @@ struct RunResult: Codable, Identifiable {
     var good: Bool { !crashed && blockers == 0 }
 }
 
-/// The engine's files in a project folder.
+/// The engine's files in a game folder.
 struct ProjectState {
     let project: Project
-    var dir: URL { project.folder.appendingPathComponent(".recomp") }
-    var analysis: Analysis? { Analysis.load(dir.appendingPathComponent("analysis.json")) }
-    var buildErrors: ErrorReport? { ErrorReport.load(dir.appendingPathComponent("build_errors.json")) }
-    var runErrors: ErrorReport? { ErrorReport.load(dir.appendingPathComponent("run_errors.json")) }
-    var hasHandoff: Bool { Paths.exists(project.folder.appendingPathComponent("CLAUDE.md").path) }
+    var root: URL { project.folder }
+    var analysis: Analysis? { Analysis.load(root.appendingPathComponent("Report/analisi.json")) }
+    var buildErrors: ErrorReport? { ErrorReport.load(root.appendingPathComponent("Errori/build.json")) }
+    var testErrors: ErrorReport? { ErrorReport.load(root.appendingPathComponent("Errori/test.json")) }
     var history: [RunResult] {
-        let runs = dir.appendingPathComponent("runs")
+        let runs = root.appendingPathComponent("Log/test")
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: runs.path)) ?? []).sorted()
         let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
         return names.compactMap { n in
             guard let d = try? Data(contentsOf: runs.appendingPathComponent(n).appendingPathComponent("result.json")) else { return nil }
             return try? dec.decode(RunResult.self, from: d)
         }
+    }
+    /// The errors that matter now: the build's if it failed, else the last test's.
+    var currentErrors: (title: String, report: ErrorReport)? {
+        if let b = buildErrors, b.status != 0 { return ("Build", b) }
+        if let t = testErrors { return ("Ultima prova", t) }
+        if let b = buildErrors { return ("Build", b) }
+        return nil
     }
 }

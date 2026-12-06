@@ -13,7 +13,7 @@ enum Paths {
     static var framework: URL { workspace.appendingPathComponent("Recomp-Framework") }
     static var venv: URL { workspace.appendingPathComponent("venv") }
     static var venvPython: URL { venv.appendingPathComponent("bin/python3") }
-    static var projects: URL { workspace.appendingPathComponent("Projects") }
+    static var projects: URL { workspace.appendingPathComponent("Giochi") }
     static var logs: URL { fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs") }
 
     static var frameworkReady: Bool { fm.fileExists(atPath: framework.appendingPathComponent("recomp.mk").path) }

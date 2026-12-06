@@ -1,104 +1,74 @@
 # Recomp Studio
 
-App macOS nativa (SwiftUI, Apple Silicon) per usare [Recomp-Framework](https://github.com/NightSightProductions/Recomp-Framework)
-senza riga di comando: prepara il Mac, crea i progetti, traduce e compila i giochi, li avvia e mostra cosa manca.
+Un'app per Mac Apple Silicon che usa [Recomp-Framework](https://github.com/NightSightProductions/Recomp-Framework)
+senza Terminale. Prende la tua copia di un gioco, la ricompila in un'app nativa con una barra di progresso, mette tutto
+in una cartella ordinata e prepara un pacchetto con cui Claude Code (app desktop) può sistemare bug e ottimizzare il
+gioco. L'impostazione si ispira al Builder di [Liberty Pro Max](https://github.com/Awis13/liberty-pro-max).
 
 ## Installazione
 
-**Da GitHub Actions (senza compilare):** apri la scheda *Actions* della repo, scegli l'ultima esecuzione di
-"Recomp Studio (macOS app)" e scarica l'artifact `RecompStudio`. Estrai lo zip e sposta *Recomp Studio.app* in
-Applicazioni. La prima volta: tasto destro › *Apri* (l'app è firmata ad hoc, non notarizzata). Se macOS la blocca
-comunque: `xattr -dr com.apple.quarantine "/Applications/Recomp Studio.app"`.
+Scarica l'artifact `RecompStudio` dall'ultima esecuzione di *Recomp Studio (macOS app)* nella scheda **Actions** della
+repo, estrai lo zip e sposta *Recomp Studio.app* in Applicazioni. L'app non è firmata da Apple: la prima volta apri
+Impostazioni di Sistema › Privacy e sicurezza › **Apri comunque**.
 
-**Compilandola tu** (servono gli Xcode Command Line Tools):
+Per compilarla tu (servono gli strumenti per sviluppatori di Apple): `cd RecompStudio && ./build_app.sh --install`.
 
-```sh
-cd RecompStudio
-./build_app.sh --install
+## Come si usa
+
+Una sola finestra, cinque passaggi:
+
+1. **Il tuo gioco** — trascina la cartella del gioco, il suo `.exe` o l'app Mac. Recomp Studio trova l'eseguibile
+   giusto e lo analizza: formato, motore, grafica (Vulkan e OpenGL sì, Direct3D no), DRM e protezioni, anti-cheat,
+   DLL del gioco, e quante funzioni Windows usate dal gioco esistono già nel runtime. Ne esce un **report di
+   fattibilità** con verdetto e punteggio.
+2. **Strumenti** — controlla cosa serve e lo installa con un clic (strumenti di Apple, Homebrew, Python, framework,
+   strumenti e SDK Vulkan). Quando serve, macOS chiede la password con la sua finestra.
+3. **Ricompilazione** — un pulsante, una barra di progresso con passaggio, percentuale e tempo rimanente: driver
+   Vulkan (solo la prima volta), traduzione del codice, compilazione ARM64, creazione dell'app.
+4. **Risultato** — *Gioca*, *Mostra nel Finder* e **Prova e raccogli i bug**: il gioco gira 45 secondi e
+   Recomp Studio registra crash, funzioni mancanti ed errori, spiegati in italiano, confrontandoli con la prova
+   precedente.
+5. **Pacchetto per Claude Code** — apri la cartella del gioco in Claude Code e scrivi «Leggi Claude/ATTIVITA.md e
+   inizia.» Claude corregge, ricompila e prova da solo (`./rs test`).
+
+## La cartella del gioco
+
+`~/RecompStudio/Giochi/<Gioco>/`:
+
+```
+<Gioco>.app        il gioco, pronto da aprire
+CLAUDE.md          istruzioni per Claude Code (stato, problemi principali, dove correggere, regole)
+LEGGIMI.md         cosa c'è nella cartella
+Claude/            ATTIVITA.md (obiettivo), NOTE.md (diario di Claude), STORICO.md (tutte le prove)
+Errori/            ERRORI.md (problemi spiegati), build.json, test.json
+Log/               build.log, test/<ora>/ (log della prova, frame catturato)
+Report/            fattibilita.md, analisi.json
+Sorgente/          Makefile, game.c, native.txt, patches.txt, ./rs, gen/, build/
+Framework/         collegamento a Recomp-Framework (traduttore e runtime)
+.claude/           permessi per Claude Code: ./rs e make sì, make clean e i file del gioco no
 ```
 
-## Il flusso
-
-```
-Trascina .exe / app / cartella del gioco
-        ↓
-Analisi automatica            (rs_analyze.py)
-        ↓
-Report di fattibilità         verdetto Facile / Media / Difficile / Molto difficile / Non fattibile, punteggio 0–100
-        ↓
-Generazione progetto          Makefile, game.c, ./rs, repository git
-        ↓
-Build ARM64                   ./rs build  (traduzione + compilazione + .app)
-        ↓
-Log errori leggibili          scheda Errori, .recomp/ERRORS.md
-        ↓
-Pacchetto per Claude Code     CLAUDE.md, .recomp/TASK.md, .claude/settings.json
-        ↓
-Fix, rebuild, test            ./rs test: storico, problemi risolti/nuovi, modifiche git
-```
-
-**Analisi.** Trova da solo l'eseguibile giusto in una cartella e controlla: formato (Windows x86-64 o Mac Intel
-32-bit), motore (Unity, Unreal, …), API grafica (Vulkan e OpenGL supportate; Direct3D no), DRM e protezioni (SteamStub,
-packer, codice cifrato), anti-cheat, .NET/Mono, DLL del gioco da tradurre, dimensione. Confronta ogni funzione importata
-con quelle che il runtime del framework implementa davvero (letto dal sorgente) e calcola la copertura. Con «Analisi
-approfondita» disassembla il codice cercando istruzioni non supportate (AVX, SSE4.2 stringa).
-
-**Errori leggibili.** Il log di build e quello del gioco diventano un elenco ordinato per gravità, ciascuno con una
-spiegazione in italiano e il punto da correggere: errori di compilazione (con il codice attorno), simboli mancanti,
-traduttore fermato, istruzioni non supportate, funzioni Windows mancanti, DLL e componenti COM mancanti, crash (con
-segnale, funzione e stack), codice non tradotto, shader.
-
-**Claude Code.** `./rs handoff` scrive `CLAUDE.md` (percorsi, comandi, dove vanno le correzioni nel runtime, nel
-traduttore o nel progetto, regole), l'obiettivo della sessione e i permessi (`./rs` e `make` consentiti, `make clean` e i
-file del gioco vietati). L'app avvia `claude` nel Terminale sulla cartella del progetto con accesso al framework. Claude
-lavora a cicli: correggi → `./rs test` → confronta con `./rs history`, e annota tutto in `.recomp/NOTES.md`.
-
-**Fix & test.** Ricompila e testa con un clic (durata e opzioni di diagnostica a scelta), storico con esito, frame
-catturato, problemi risolti e nuovi, file modificati nel progetto e nel framework, diff e checkpoint git.
-
-### `./rs` (in ogni progetto, usato da app e Claude Code)
-
-| Comando | |
-|---|---|
-| `./rs analyze [--deep]` | report di fattibilità → `.recomp/REPORT.md` |
-| `./rs build [--clean]` | traduce se serve, compila, crea l'app → `.recomp/build.log`, errori leggibili |
-| `./rs run [--seconds N] [VAR=val…]` | avvia il gioco per N secondi, raccoglie log, frame ed errori → `.recomp/runs/<ora>/` |
-| `./rs test` | build + run |
-| `./rs errors` | errori leggibili dell'ultima build e dell'ultimo test |
-| `./rs history` | tutti i test, con problemi risolti/nuovi |
-| `./rs handoff` | pacchetto per Claude Code |
-
-### Altre sezioni
-
-| Sezione | |
-|---|---|
-| **Configurazione** | Controlla e installa i requisiti: Command Line Tools, Homebrew, Python 3.13 con `capstone` e `lief`, Recomp-Framework, strumenti e SDK Vulkan, Rosetta, Claude Code, OpenSSL. |
-| **Impostazioni** | Tutti i campi di `RtGame` / `Rt32Game`. Salvando si riscrive solo il blocco gestito di `game.c`. |
-| **Simboli** (Mac 32-bit) | Funzioni dell'eseguibile, per trovare i punti d'ingresso del motore. |
-| **Steam (NSR)** | Collega l'app al suo gioco in Steam (serve NotProton). |
+Pacchetto ed errori si aggiornano dopo ogni build e ogni prova. La cartella è un repository git: ogni modifica di
+Claude si può vedere e annullare.
 
 ## Limiti
 
-Recomp Studio automatizza il framework, ma non lo sostituisce: un gioco parte solo se il runtime implementa ciò che
-usa. Per i giochi Windows x86-64 spesso basta compilare e provare; se mancano funzioni, la scheda Diagnostica le
-elenca. I giochi Mac 32-bit richiedono sempre di scrivere a mano gli hook in `game32.c`. I giochi Windows a 32 bit
-(target `win32`, sperimentale) non sono gestiti dall'app. Il runtime Windows richiede macOS 26.
+Recomp Studio automatizza il framework ma non lo sostituisce: un gioco parte solo se il runtime implementa ciò che
+usa, e il punteggio di fattibilità è una stima. I giochi Mac 32-bit hanno sempre bisogno degli hook del motore in
+`game32.c` (Claude Code può scriverli). I giochi Windows a 32 bit e quelli Direct3D non sono gestiti. Il runtime
+Windows richiede macOS 26.
 
-## Struttura
+## Struttura del codice
 
 ```
 RecompStudio/
-  Package.swift              pacchetto Swift (macOS 14+)
-  build_app.sh               crea "Recomp Studio.app" (icona, Info.plist, firma ad hoc)
-  Resources/                 Info.plist, generatore dell'icona
-  Tools/rs_analyze.py        analisi di fattibilità (solo libreria standard; capstone facoltativo)
-  Tools/rs.py                build, test, errori leggibili, storico, pacchetto per Claude Code
-  Sources/RecompStudio/
-    Engine.swift             collegamento con il motore Python e modelli dei suoi JSON
-    Runner.swift             esecuzione dei comandi con output in streaming
-    Prerequisites.swift      controlli e installazioni
-    BinaryInspector.swift    riconoscimento PE / Mach-O, __text, Steam
-    Project.swift            modello del progetto e generazione di Makefile / game.c
-    Store.swift              creazione e salvataggio dei progetti
-    *View.swift              interfaccia
+  Package.swift, build_app.sh, Resources/      app SwiftUI (macOS 14+), icona, Info.plist
+  Sources/RecompStudio/MainView.swift          la finestra: i cinque riquadri
+  Sources/RecompStudio/ToolsCard.swift         requisiti e installazione
+  Sources/RecompStudio/Store.swift             giochi, analisi, creazione della cartella
+  Sources/RecompStudio/Runner.swift            comandi in background, barra di progresso
+  Tools/rs_analyze.py                          analisi di fattibilità
+  Tools/rs.py                                  build, prove, pacchetto per Claude (./rs in ogni gioco)
+  Tools/rs_errors.py                           log → errori leggibili
+  Tests/fixture/                               gioco di esempio per la prova automatica dell'interfaccia
 ```

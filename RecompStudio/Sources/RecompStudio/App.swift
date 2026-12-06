@@ -6,20 +6,13 @@ struct RecompStudioApp: App {
     @StateObject private var runner = Runner()
 
     var body: some Scene {
-        WindowGroup("Recomp Studio") {
-            ContentView()
+        Window("Recomp Studio", id: "main") {
+            MainView()
                 .environmentObject(store)
                 .environmentObject(runner)
-                .frame(minWidth: 1000, minHeight: 680)
                 .onAppear { Engine.sync(); store.reload() }
         }
-        .windowToolbarStyle(.unified)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("Nuovo progetto…") { store.showNewProject = true }
-                    .keyboardShortcut("n")
-            }
-        }
+        .defaultSize(width: 760, height: 820)
 
         Settings {
             SettingsView()

@@ -1,38 +1,48 @@
 #!/usr/bin/env python3
-"""Recomp Studio project tool. Run it from a game project folder (the `./rs` wrapper does).
+"""Recomp Studio project tool. Run from a game's Sorgente folder (the `./rs` wrapper there does).
 
-  ./rs status                  where the project stands
-  ./rs analyze [--deep]        feasibility report      -> .recomp/REPORT.md, .recomp/analysis.json
-  ./rs build [--clean]         translate if needed, compile, package -> .recomp/build.log, .recomp/ERRORS.md
-  ./rs run [--seconds N]       start the game for N seconds (default 45), collect its log -> .recomp/runs/<time>/
-  ./rs test [--seconds N]      build, then run
-  ./rs errors [--json]         the readable errors of the last build and run
-  ./rs handoff                 write CLAUDE.md and .recomp/TASK.md for Claude Code
-  ./rs history                 the test runs so far
+  ./rs build [--clean]          translate if needed, compile for arm64, put <Game>.app in the game folder
+  ./rs run [--seconds N] [VAR=value ...]   start the game for N seconds (default 45) and collect its bugs
+  ./rs test [--seconds N]       build, then run
+  ./rs errors                   the readable errors of the last build and test
+  ./rs history                  every test so far, with problems fixed / new
+  ./rs analyze [--deep]         feasibility report
+  ./rs package                  refresh the Claude Code package (done after every build and test anyway)
+  ./rs status
 
-Exit status: 0 when the step succeeded (for run/test: the game did not crash and logged no blocking error).
+The game folder (the parent of Sorgente) is organised as:
+  <Game>.app   CLAUDE.md   LEGGIMI.md   Report/   Errori/   Log/   Claude/   Sorgente/   Framework -> the framework
+
+Lines starting with "@@progress <fraction|-1> <text>" are for the app's progress bar.
+Exit status: 0 when the step succeeded (run/test: no crash and no blocking error).
 """
-import datetime, json, os, re, shutil, signal, subprocess, sys, time
+import datetime, glob, json, os, re, selectors, shutil, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import rs_analyze  # noqa: E402
+import rs_errors   # noqa: E402
 
-PROJ = os.getcwd()
-META = os.path.join(PROJ, ".recompstudio.json")
-OUT = os.path.join(PROJ, ".recomp")
+SRC = os.getcwd()
+ROOT = os.path.dirname(SRC)
+META = os.path.join(SRC, ".recompstudio.json")
+REPORT, ERRDIR, LOGDIR, CLDIR = (os.path.join(ROOT, d) for d in ("Report", "Errori", "Log", "Claude"))
+rs_errors.PROJ = SRC
 
 def load():
     if not os.path.exists(META):
-        sys.exit("rs: no .recompstudio.json here: run it from a Recomp Studio project folder")
+        sys.exit("rs: nessun .recompstudio.json qui: esegui ./rs dalla cartella Sorgente di un gioco")
     with open(META) as f: p = json.load(f)
     p.setdefault("target", "win64")
     return p
 
 def framework():
-    for line in open(os.path.join(PROJ, "Makefile")):
-        m = re.match(r"\s*FW\s*=\s*(.+)", line)
-        if m: return m.group(1).strip()
+    try:
+        for line in open(os.path.join(SRC, "Makefile")):
+            m = re.match(r"\s*FW\s*=\s*(.+)", line)
+            if m: return m.group(1).strip()
+    except OSError:
+        pass
     return os.path.expanduser("~/RecompStudio/Recomp-Framework")
 
 def python():
@@ -40,508 +50,428 @@ def python():
     return v if os.path.exists(v) else sys.executable
 
 def now(): return datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-
 def say(s=""): print(s, flush=True)
+def progress(f, text): print("@@progress %.4f %s" % (f, text), flush=True)
+def app_path(p): return os.path.join(ROOT, p["appName"] + ".app")
+def rel(path): return os.path.relpath(path, ROOT)
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f: f.write(text)
+
+def write_json(path, obj): write(path, json.dumps(obj, indent=1, ensure_ascii=False))
 
 # ----------------------------------------------------------------------------------------------------------------
-# readable errors
+# running commands
 
-def E(sev, cat, title, detail="", hint="", where="", raw=None, key=None):
-    return dict(severity=sev, category=cat, title=title, detail=detail, hint=hint, where=where, raw=raw or [], count=1,
-                key=key or "%s|%s|%s" % (cat, title, where))
-
-def snippet(path, line, ctx=3):
-    try:
-        with open(path, errors="replace") as f: lines = f.readlines()
-    except OSError:
-        return []
-    a, b = max(0, line - 1 - ctx), min(len(lines), line + ctx)
-    return ["%s%5d | %s" % (">" if i + 1 == line else " ", i + 1, lines[i].rstrip("\n")) for i in range(a, b)]
-
-def parse_build(text):
-    errs = []
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        l = lines[i]
-        m = re.match(r"^(.+?):(\d+):(\d+): (fatal error|error): (.+)$", l)
-        if m:
-            path, ln, col, kind, msg = m.groups()
-            p = path if os.path.isabs(path) else os.path.join(PROJ, path)
-            gen = "/gen" in p or p.startswith("gen/")
-            hint = ("Errore nel codice C generato dal traduttore: di solito un'istruzione tradotta male. Va corretto in tools/recomp64.py "
-                    "del framework, oppure sostituendo l'istruzione con patches.txt." if gen else
-                    "Errore di compilazione: correggi il file indicato.")
-            if "undeclared identifier" in msg and "I_" in msg: hint = "Funzione del runtime non dichiarata."
-            errs.append(E("error", "compilazione", msg, where="%s:%s:%s" % (os.path.relpath(p, PROJ) if p.startswith(PROJ) else p, ln, col),
-                          hint=hint, raw=snippet(p, int(ln))))
-            i += 1; continue
-        if l.startswith("Undefined symbols for architecture"):
-            syms = []
-            j = i + 1
-            while j < len(lines) and (lines[j].startswith(" ") or lines[j].startswith("\t")):
-                mm = re.match(r'\s+"(_[^"]+)", referenced from:', lines[j])
-                if mm: syms.append(mm.group(1)[1:])
-                j += 1
-            for s in syms:
-                errs.append(E("error", "collegamento", "Simbolo non definito: " + s,
-                              hint="Una funzione dichiarata ma mai scritta. Se inizia con H_ o è in native.txt/hle.txt, va definita in " +
-                                   "game.c / game32.c.", key="link|" + s))
-            i = j; continue
-        m = re.match(r"^duplicate symbol '?_?([^' ]+)'? in:", l)
-        if m:
-            errs.append(E("error", "collegamento", "Simbolo definito due volte: " + m.group(1),
-                          hint="La stessa funzione esiste nel runtime e nel progetto: tienine una sola.")); i += 1; continue
-        if l.startswith("Traceback (most recent call last)"):
-            j = i + 1
-            while j < len(lines) and (lines[j].startswith(" ") or not lines[j].strip()): j += 1
-            last = lines[j] if j < len(lines) else ""
-            frames = [x.strip() for x in lines[i + 1:j] if x.strip().startswith("File ")]
-            where = frames[-1] if frames else ""
-            hint = "Il traduttore Python si è fermato. Il punto esatto è nello stack: spesso un'istruzione o una struttura dell'exe che non conosce."
-            if "No module named" in last: hint = "Manca un modulo Python: in Recomp Studio usa Configurazione › Ambiente Python › Crea."
-            errs.append(E("error", "traduzione", last.strip() or "Errore del traduttore", where=where, hint=hint, raw=lines[i:j + 1][-14:]))
-            i = j + 1; continue
-        m = re.match(r"^UNSUPPORTED: (\{.*\})", l)
-        if m:
-            try:
-                import ast
-                d = ast.literal_eval(m.group(1))
-            except Exception:
-                d = {}
-            if d:
-                top = ", ".join("%s ×%d" % (k, v) for k, v in list(d.items())[:12])
-                errs.append(E("warning", "traduzione", "%d tipi di istruzioni non supportate" % len(d), detail=top,
-                              hint="Queste istruzioni diventano un arresto (bad_insn) se eseguite. Se sono AVX in percorsi scelti con CPUID, spesso non vengono mai eseguite. "
-                                   "Altrimenti vanno aggiunte al traduttore o sostituite con patches.txt.", key="unsupported"))
-            i += 1; continue
-        m = re.match(r"^translated (\d+) functions", l)
-        if m:
-            errs.append(E("info", "traduzione", l.strip(), key="translated")); i += 1; continue
-        if "No rule to make target" in l:
-            errs.append(E("error", "make", l.strip(), hint="Manca un file richiesto dal Makefile (ad esempio orig.exe non punta più al gioco, o il traduttore non ha generato gen/)."))
-        elif "invalid active developer path" in l or "xcrun: error" in l:
-            errs.append(E("error", "strumenti", l.strip(), hint="Installa gli Xcode Command Line Tools: xcode-select --install"))
-        elif re.search(r"ERROR: (Dependency|Program) .* not found", l):
-            errs.append(E("error", "driver vulkan", l.strip(), hint="Installa gli strumenti del driver Vulkan (Configurazione) e il Vulkan SDK."))
-        elif "libvulkan.1.dylib" in l and ("No such file" in l or "cannot" in l):
-            errs.append(E("error", "driver vulkan", l.strip(), hint="Installa il Vulkan SDK di LunarG con l'opzione System Global Installation."))
-        elif "No space left on device" in l:
-            errs.append(E("error", "sistema", "Disco pieno", hint="Libera spazio: le build di giochi grandi occupano diversi GB."))
-        elif "errSecInternalComponent" in l or ("codesign" in l and "error" in l.lower()):
-            errs.append(E("error", "firma", l.strip(), hint="La firma ad hoc dell'app non è riuscita."))
-        elif re.match(r"^make(\[\d+\])?: \*\*\* ", l):
-            errs.append(E("info", "make", l.strip(), key="make|" + l.strip()))
-        i += 1
-    return merge(errs)
-
-CRASH_SIG = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV"}
-
-def parse_run(text):
-    errs = []
-    lines = text.splitlines()
-    for i, l in enumerate(lines):
-        nxt = lines[i + 1:i + 4]
-        m = re.search(r"\[rt\] unimplemented import (\S+)", l)
-        if m:
-            name = m.group(1)
-            dll, _, fn = name.partition("!")
-            errs.append(E("warning", "funzione mancante", name,
-                          hint="Il gioco ha chiamato una funzione %s che il runtime non implementa (ha ricevuto 0). Va scritta come "
-                               "void I_%s(CPU *c) nel runtime del framework." % (dll or "di sistema", rs_analyze.cname(name)),
-                          key="unimpl|" + name)); continue
-        m = re.search(r"\[rt\] unsupported instruction at (0x[0-9a-f]+): (.+?) \(function (0x[0-9a-f]+)\)", l)
-        if m:
-            errs.append(E("blocker", "istruzione non supportata", "%s a %s" % (m.group(2), m.group(1)), where="funzione " + m.group(3),
-                          hint="Il gioco ha eseguito un'istruzione che il traduttore non gestisce. Aggiungila a tools/recomp64.py o sostituiscila con patches.txt.",
-                          raw=[l] + nxt)); continue
-        m = re.search(r"\[rt\] (indirect call to unknown address|call to untranslated code|jump table miss)[: ]*(0x[0-9a-f]+)?.*", l)
-        if m:
-            errs.append(E("blocker", "codice non tradotto", l.split("] ", 1)[-1].strip(),
-                          hint="Il gioco è saltato a codice che il traduttore non aveva trovato. Probabile funzione raggiunta solo tramite puntatore: "
-                               "va aggiunta alla scoperta delle funzioni (recomp64.py) o trattata con native.txt.", raw=[l] + nxt)); continue
-        m = re.search(r"\[rt\] signal (\d+) at address (\S+) \(guest function (0x[0-9a-f]+)\)", l)
-        if m:
-            sig = int(m.group(1))
-            ctx = [x for x in lines[max(0, i - 3):i + 5] if "native pc" in x or "native lr" in x or "stack:" in x or "rax=" in x]
-            errs.append(E("blocker", "crash", "%s su indirizzo %s" % (CRASH_SIG.get(sig, "segnale %d" % sig), m.group(2)),
-                          where="funzione del gioco " + m.group(3),
-                          hint="Il gioco è andato in crash. Le righe 'native pc' dicono se è successo nel runtime (bug di una funzione Windows) o nel codice tradotto. "
-                               "Lo stack contiene gli indirizzi delle funzioni chiamanti.", raw=[l] + ctx, key="crash|%s|%s" % (sig, m.group(3)))); continue
-        m = re.search(r"\[win32\] LoadLibrary\((.+?)\) -> not available", l)
-        if m:
-            errs.append(E("warning", "dll mancante", "LoadLibrary(%s)" % m.group(1),
-                          hint="Il gioco cerca una DLL che non esiste nel runtime. Se è una DLL del gioco con codice, va tradotta come modulo; se è di sistema, va implementata.",
-                          key="loadlib|" + m.group(1).lower())); continue
-        m = re.search(r"\[win32\] GetProcAddress\((.+?), (.+?)\) -> not (implemented|exported)", l)
-        if m:
-            errs.append(E("warning", "funzione mancante", "%s!%s (caricata dinamicamente)" % (m.group(1), m.group(2)),
-                          hint="Funzione richiesta a run time con GetProcAddress: va implementata nel runtime come gli altri import.",
-                          key="gpa|%s|%s" % (m.group(1).lower(), m.group(2)))); continue
-        m = re.search(r"\[ole32\] CoCreateInstance\((.+?)\): class not available", l)
-        if m:
-            errs.append(E("warning", "componente com mancante", "CoCreateInstance(%s)" % m.group(1),
-                          hint="Il gioco crea un oggetto COM non implementato (spesso audio, video o input).", key="com|" + m.group(1))); continue
-        m = re.search(r"\[objc\] unimplemented ([+-]\[[^\]]+\])", l)
-        if m:
-            errs.append(E("blocker", "metodo cocoa mancante", m.group(1), hint="Metodo Objective-C che il gioco usa e il runtime mac32 non simula (objc.c).",
-                          key="objc|" + m.group(1))); continue
-        if re.search(r"\[gl\] (shader|program) \d+ failed", l):
-            errs.append(E("warning", "shader", l.split("] ", 1)[-1].strip(), hint="Uno shader OpenGL non compila sul profilo core di macOS.", raw=lines[i:i + 8],
-                          key="glshader|" + l[:60])); continue
-        if re.search(r"VK_ERROR_\w+", l):
-            errs.append(E("warning", "vulkan", l.strip(), key="vk|" + re.search(r"VK_ERROR_\w+", l).group(0))); continue
-        m = re.match(r"^\s*\[(\w+)\] (.+(?:not supported|failed|cannot|not available|not found).*)$", l)
-        if m and m.group(1) not in ("boot",):
-            errs.append(E("warning", m.group(1), m.group(2).strip(), key="gen|" + l.strip()[:90]))
-    return merge(errs)
-
-def merge(errs):
-    out, idx = [], {}
-    for e in errs:
-        if e["key"] in idx: idx[e["key"]]["count"] += 1
-        else: idx[e["key"]] = e; out.append(e)
-    order = {"blocker": 0, "error": 1, "warning": 2, "info": 3}
-    out.sort(key=lambda e: (order.get(e["severity"], 9), e["category"]))
-    return out
-
-SEV_IT = {"blocker": "⛔ Bloccante", "error": "❌ Errore", "warning": "⚠️ Avviso", "info": "ℹ️ Info"}
-
-def errors_md(title, errs, extra=""):
-    L = ["# " + title, ""]
-    if extra: L += [extra, ""]
-    real = [e for e in errs if e["severity"] != "info"]
-    if not real: L.append("Nessun errore trovato.")
-    for e in errs:
-        L.append("### %s · %s: %s%s" % (SEV_IT.get(e["severity"], e["severity"]), e["category"], e["title"], " (×%d)" % e["count"] if e["count"] > 1 else ""))
-        if e["where"]: L.append("- Dove: `%s`" % e["where"])
-        if e["detail"]: L.append("- Dettagli: %s" % e["detail"])
-        if e["hint"]: L.append("- Cosa significa: %s" % e["hint"])
-        if e["raw"]: L += ["", "```"] + e["raw"][:16] + ["```"]
-        L.append("")
-    return "\n".join(L) + "\n"
-
-# ----------------------------------------------------------------------------------------------------------------
-# steps
-
-def stream(cmd, log, env=None, timeout=None):
-    """Run cmd, echo and save its output. Returns (status, text, timed_out)."""
+def stream(cmd, log, env=None, timeout=None, on_line=None, on_tick=None):
+    """Run cmd in SRC, echo and save its output. Returns (status, text, timed_out)."""
     os.makedirs(os.path.dirname(log), exist_ok=True)
     e = dict(os.environ); e.update(env or {})
     e["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + e.get("PATH", "")
-    buf = []
-    with open(log, "w") as lf:
-        p = subprocess.Popen(cmd, cwd=PROJ, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             errors="replace", bufsize=1, start_new_session=True, shell=isinstance(cmd, str))
+    buf, timed_out = [], False
+    with open(log, "a") as lf:
+        p = subprocess.Popen(cmd, cwd=SRC, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors="replace", bufsize=1, start_new_session=True)
         t0 = time.time()
-        timed_out = False
-        import selectors
         sel = selectors.DefaultSelector()
         sel.register(p.stdout, selectors.EVENT_READ)
+        def emit(line):
+            sys.stdout.write(line); sys.stdout.flush(); lf.write(line); buf.append(line)
+            if on_line: on_line(line)
         while True:
             if timeout and not timed_out and time.time() - t0 > timeout:
                 timed_out = True
-                try: os.killpg(p.pid, signal.SIGTERM)
-                except OSError: pass
-                try: p.wait(5)
-                except subprocess.TimeoutExpired:
-                    try: os.killpg(p.pid, signal.SIGKILL)
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try: os.killpg(p.pid, sig)
                     except OSError: pass
+                    try: p.wait(5); break
+                    except subprocess.TimeoutExpired: pass
+            if on_tick: on_tick(time.time() - t0)
             if sel.select(0.5):
                 line = p.stdout.readline()
-                if not line:
-                    if p.poll() is not None: break
-                    continue
-                sys.stdout.write(line); sys.stdout.flush()
-                lf.write(line); buf.append(line)
+                if line: emit(line); continue
+                if p.poll() is not None: break
             elif p.poll() is not None:
                 rest = p.stdout.read()
-                if rest: sys.stdout.write(rest); lf.write(rest); buf.append(rest)
+                if rest: emit(rest)
                 break
         p.wait()
     return p.returncode, "".join(buf), timed_out
 
-def needs_gen(p):
-    tables = os.path.join(PROJ, "gen", "tables.c")
+# ----------------------------------------------------------------------------------------------------------------
+# build
+
+def needs_gen():
+    tables = os.path.join(SRC, "gen", "tables.c")
     if not os.path.exists(tables): return True
     t = os.path.getmtime(tables)
-    for f in ("native.txt", "patches.txt", "hle.txt", "probes.txt"):
-        fp = os.path.join(PROJ, f)
-        if os.path.exists(fp) and os.path.getmtime(fp) > t: return True
-    return False
+    return any(os.path.exists(os.path.join(SRC, f)) and os.path.getmtime(os.path.join(SRC, f)) > t
+               for f in ("native.txt", "patches.txt", "hle.txt", "probes.txt"))
+
+def driver_elsewhere():
+    """The Vulkan driver already built for another game (it takes up to an hour to build)."""
+    for d in glob.glob(os.path.join(os.path.dirname(ROOT), "*", "Sorgente", "build", "kosmickrisp")):
+        if os.path.abspath(d) != os.path.join(SRC, "build", "kosmickrisp") and os.path.exists(os.path.join(d, "libvulkan_kosmickrisp.dylib")):
+            return d
+    return None
 
 def cmd_build(args):
     p = load()
-    os.makedirs(OUT, exist_ok=True)
     py = "PYTHON=" + python()
-    jobs = str(max(2, os.cpu_count() or 4))
+    jobs = "-j%d" % max(2, os.cpu_count() or 4)
+    log = os.path.join(LOGDIR, "build.log")
+    write(log, "Build %s\n" % now())
     if "--clean" in args:
-        subprocess.run(["make", "clean"], cwd=PROJ)
-        shutil.rmtree(os.path.join(PROJ, "gen"), ignore_errors=True)
-    steps = []
-    if needs_gen(p): steps.append(("traduzione", ["make", "gen", py]))
-    steps.append(("compilazione", ["make", "-j" + jobs, "app", py]))
-    if p["target"] == "mac32": steps.append(("pacchetto", ["make", "bundle", py]))
-    if p["target"] == "win64" and not p.get("openGL") and not os.path.isdir(os.path.join(PROJ, "build", "kosmickrisp")):
-        say("⚠️  Driver Vulkan non ancora compilato (make kosmickrisp): l'app sarà creata senza.")
+        shutil.rmtree(os.path.join(SRC, "gen"), ignore_errors=True)
+        for d in glob.glob(os.path.join(SRC, "build", "*")):
+            if not d.endswith("kosmickrisp"): shutil.rmtree(d, ignore_errors=True) if os.path.isdir(d) else os.remove(d)
+
+    stages = []   # (id, title, weight)
+    need_driver = p["target"] == "win64" and not p.get("openGL") and not os.path.exists(os.path.join(SRC, "build", "kosmickrisp", "libvulkan_kosmickrisp.dylib"))
+    if need_driver: stages.append(("driver", "Driver Vulkan", 50 if not driver_elsewhere() else 2))
+    if needs_gen(): stages.append(("gen", "Traduzione del codice", 15))
+    stages.append(("compile", "Compilazione ARM64", 33))
+    stages.append(("package", "Creazione dell'app", 2))
+    total_w = sum(w for _, _, w in stages)
+    base = {}
+    acc = 0
+    for sid, _, w in stages: base[sid] = acc / total_w; acc += w
+    weight = {sid: w / total_w for sid, _, w in stages}
+    def prog(sid, f, text): progress(base[sid] + weight[sid] * max(0.0, min(1.0, f)), text)
+
     full, status = "", 0
-    log = os.path.join(OUT, "build.log")
-    for name, c in steps:
-        say("▶︎ %s: %s" % (name, " ".join(c)))
-        st, text, _ = stream(c, log + ".part")
+    def run(sid, cmd, title, on_line=None, on_tick=None):
+        nonlocal full
+        prog(sid, 0, title)
+        say("▶︎ %s" % title)
+        st, text, _ = stream(cmd, log, on_line=on_line, on_tick=on_tick)
         full += text
-        if st != 0: status = st; break
-    with open(log, "w") as f: f.write(full)
-    try: os.remove(log + ".part")
-    except OSError: pass
-    errs = parse_build(full)
-    save_errors("build", errs, status)
+        return st
+
+    for sid, title, _ in stages:
+        if sid == "driver":
+            other = driver_elsewhere()
+            if other:
+                prog("driver", 0, "Driver Vulkan (copiato da un altro gioco)")
+                shutil.copytree(other, os.path.join(SRC, "build", "kosmickrisp"), dirs_exist_ok=True)
+                say("Driver Vulkan copiato da %s" % other)
+                continue
+            def drv(line):
+                m = re.match(r"^\[(\d+)/(\d+)\]", line)
+                if m: prog("driver", int(m.group(1)) / max(1, int(m.group(2))), "Driver Vulkan (una volta sola, fino a un'ora)")
+            status = run("driver", ["make", "kosmickrisp", py], "Driver Vulkan (una volta sola, fino a un'ora)", on_line=drv)
+        elif sid == "gen":
+            t0 = time.time()
+            chunks = [0]
+            def gl(line):
+                m = re.match(r"^functions: (\d+)", line) or re.match(r"^functions: (\d+)\s", line)
+                if m: chunks[0] = max(1, (int(m.group(1)) + 299) // 300)
+            def gt(_):
+                if chunks[0]:
+                    done = len([f for f in glob.glob(os.path.join(SRC, "gen", "code_*.c")) if os.path.getmtime(f) >= t0 - 1])
+                    prog("gen", done / chunks[0], "Traduzione del codice (%d/%d blocchi)" % (done, chunks[0]))
+            status = run("gen", ["make", "gen", py], "Traduzione del codice", on_line=gl, on_tick=gt)
+        elif sid == "compile":
+            dry = subprocess.run(["make", "-n", "app", py], cwd=SRC, capture_output=True, text=True).stdout
+            total = max(1, len([l for l in dry.splitlines() if " -c " in l]))
+            done = [0]
+            def cl(line):
+                if " -c " in line and ("clang" in line or line.startswith(("cc ", "c++ "))):
+                    done[0] += 1
+                    prog("compile", done[0] / total, "Compilazione ARM64 (%d/%d file)" % (min(done[0], total), total))
+                elif "make_app.py" in line or "codesign" in line:
+                    prog("package", 0.3, "Creazione dell'app")
+            status = run("compile", ["make", jobs, "app", py], "Compilazione ARM64", on_line=cl)
+        elif sid == "package":
+            if p["target"] == "mac32":
+                status = run("package", ["make", "bundle", py], "Creazione dell'app")
+            built = os.path.join(SRC, "build", p["appName"] + ".app")
+            if status == 0 and os.path.isdir(built):
+                dst = app_path(p)
+                shutil.rmtree(dst, ignore_errors=True)
+                shutil.move(built, dst)
+                say("App pronta: %s" % dst)
+        if status != 0: break
+
+    errs = rs_errors.parse_build(full)
+    if status != 0 and not any(e["severity"] in ("error", "blocker") for e in errs):
+        tail = [l for l in full.splitlines() if l.strip()][-15:]
+        errs.insert(0, rs_errors.E("error", "build", "La build si è fermata (codice %d)" % status,
+                                   hint="Nessun errore riconosciuto automaticamente: le ultime righe del log sono qui sotto, il log completo è Log/build.log.", raw=tail))
+    if status == 0 and not os.path.isdir(app_path(p)):
+        errs.insert(0, rs_errors.E("error", "build", "L'app non è stata creata", hint="La compilazione è terminata ma manca il pacchetto .app: guarda Log/build.log."))
+        status = 1
+    write_json(os.path.join(ERRDIR, "build.json"), dict(status=status, time=now(), note="", errors=errs))
+    progress(1, "Build riuscita" if status == 0 else "Build non riuscita")
     summary("Build", errs, ok=status == 0)
+    package(p)
     return 0 if status == 0 else 1
 
-def run_command(p, shot):
-    proj_build = os.path.join(PROJ, "build")
-    env = {}
-    if p["target"] == "win64":
-        binary = os.path.join(proj_build, p["appName"] + ".app", "Contents", "MacOS", p["appName"])
-        env[p.get("envPrefix", "GAME") + "_GAME_DIR"] = p["gameFolder"]
-        if p.get("openGL"): env.update(RT_GL_SCREENSHOT="300", RT_GL_SCREENSHOT_FILE=shot + ".ppm")
-        else: env.update(RT_SCREENSHOT="300", RT_SCREENSHOT_FILE=shot + ".ppm")
-        cmd = [binary, os.path.join(p["gameFolder"], p["exe"]), p["gameFolder"]]
-    else:
-        binary = os.path.join(proj_build, p["appName"])
-        res = os.path.join(p["appBundle"], "Contents", "Resources") if p.get("appBundle") else p["gameFolder"]
-        env.update(RT32_SHOT="300", RT32_SHOT_DIR=os.path.dirname(shot))
-        cmd = [binary, "orig.bin", res]
-    return binary, cmd, env
-
-def cmd_run(args):
-    p = load()
-    secs = 45
-    if "--seconds" in args: secs = int(args[args.index("--seconds") + 1])
-    extra_env = {}
-    for a in args:
-        if re.match(r"^[A-Z][A-Z0-9_]*=", a):
-            k, v = a.split("=", 1); extra_env[k] = v
-    run_dir = os.path.join(OUT, "runs", now())
-    n = 1
-    while os.path.exists(run_dir):
-        n += 1; run_dir = os.path.join(OUT, "runs", "%s-%d" % (now(), n))
-    binary, cmd, env = run_command(p, os.path.join(run_dir, "frame"))
-    env.update(extra_env)
-    if not os.path.exists(binary):
-        say("✗ L'app non è compilata: esegui prima ./rs build"); return 2
-    os.makedirs(run_dir, exist_ok=True)
-    logf = os.path.join(os.path.expanduser("~/Library/Logs"), p.get("logName", "") + ".log")
-    pos = os.path.getsize(logf) if os.path.exists(logf) else 0
-    say("▶︎ avvio per %d s: %s" % (secs, " ".join(cmd)))
-    t0 = time.time()
-    st, text, timed_out = stream(cmd, os.path.join(run_dir, "run.log"), env=env, timeout=secs)
-    elapsed = time.time() - t0
-    if os.path.exists(logf) and os.path.getsize(logf) > pos:
-        with open(logf, errors="replace") as f:
-            f.seek(pos); extra = f.read()
-        if extra.strip() and extra.strip() not in text:
-            text += "\n" + extra
-            with open(os.path.join(run_dir, "game.log"), "w") as f: f.write(extra)
-    errs = parse_run(text)
-    frames = [f for f in os.listdir(run_dir) if f.startswith(("frame", "shot_"))]
-    crashed = any(e["category"] == "crash" for e in errs) or (st not in (0, None) and not timed_out)
-    if timed_out and not crashed: outcome = "in esecuzione allo scadere (%d s)" % secs
-    elif crashed: outcome = "crash dopo %.0f s (codice %s)" % (elapsed, st)
-    else: outcome = "uscito da solo dopo %.0f s (codice %s)" % (elapsed, st)
-    blockers = [e for e in errs if e["severity"] in ("blocker", "error")]
-    result = dict(time=os.path.basename(run_dir), seconds=round(elapsed, 1), status=st, timed_out=timed_out, crashed=crashed,
-                  frame_captured=bool(frames), outcome=outcome, errors=len(errs), blockers=len(blockers),
-                  missing=len([e for e in errs if e["category"] == "funzione mancante"]))
-    prev = history()
-    with open(os.path.join(run_dir, "result.json"), "w") as f: json.dump(result, f, indent=1)
-    with open(os.path.join(run_dir, "errors.json"), "w") as f: json.dump(errs, f, indent=1, ensure_ascii=False)
-    # compare with the previous run
-    diff = ""
-    if prev:
-        try:
-            with open(os.path.join(OUT, "runs", prev[-1]["time"], "errors.json")) as f: old = {e["key"] for e in json.load(f)}
-            new = {e["key"] for e in errs}
-            fixed, added = len(old - new), len(new - old)
-            diff = "Rispetto al test precedente: %d problemi risolti, %d nuovi." % (fixed, added)
-            result["fixed"], result["new"] = fixed, added
-            with open(os.path.join(run_dir, "result.json"), "w") as f: json.dump(result, f, indent=1)
-        except OSError:
-            pass
-    save_errors("run", errs, 0 if not crashed else 1, extra="Esito: %s. Frame catturato: %s. %s" % (outcome, "sì" if frames else "no", diff))
-    say("")
-    say("Esito: " + outcome + ("  ·  frame 300 catturato" if frames else ""))
-    if diff: say(diff)
-    summary("Test", errs, ok=not crashed and not blockers)
-    return 0 if not crashed and not blockers else 1
-
-def cmd_test(args):
-    if cmd_build([a for a in args if a == "--clean"]) != 0: return 1
-    return cmd_run(args)
+# ----------------------------------------------------------------------------------------------------------------
+# test runs
 
 def history():
-    d = os.path.join(OUT, "runs")
+    d = os.path.join(LOGDIR, "test")
     out = []
-    if not os.path.isdir(d): return out
-    for t in sorted(os.listdir(d)):
+    for t in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         try:
             with open(os.path.join(d, t, "result.json")) as f: out.append(json.load(f))
         except OSError:
             pass
     return out
 
-def save_errors(kind, errs, status, extra=""):
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "%s_errors.json" % kind), "w") as f:
-        json.dump(dict(status=status, time=now(), note=extra, errors=errs), f, indent=1, ensure_ascii=False)
-    write_errors_md()
+def cmd_run(args):
+    p = load()
+    secs = int(args[args.index("--seconds") + 1]) if "--seconds" in args else 45
+    extra = dict(a.split("=", 1) for a in args if re.match(r"^[A-Z][A-Z0-9_]*=", a))
+    run_dir = os.path.join(LOGDIR, "test", now())
+    n = 1
+    while os.path.exists(run_dir):
+        n += 1; run_dir = os.path.join(LOGDIR, "test", "%s-%d" % (now(), n))
+    app = app_path(p)
+    env = {}
+    if p["target"] == "win64":
+        binary = os.path.join(app, "Contents", "MacOS", p["appName"])
+        env[p.get("envPrefix", "GAME") + "_GAME_DIR"] = p["gameFolder"]
+        shot = os.path.join(run_dir, "frame.ppm")
+        env.update({"RT_GL_SCREENSHOT": "300", "RT_GL_SCREENSHOT_FILE": shot} if p.get("openGL") else {"RT_SCREENSHOT": "300", "RT_SCREENSHOT_FILE": shot})
+        cmd = [binary, os.path.join(p["gameFolder"], p["exe"]), p["gameFolder"]]
+    else:
+        binary = os.path.join(SRC, "build", p["appName"])
+        res = os.path.join(p["appBundle"], "Contents", "Resources") if p.get("appBundle") else p["gameFolder"]
+        env.update(RT32_SHOT="300", RT32_SHOT_DIR=run_dir)
+        cmd = [binary, "orig.bin", res]
+    env.update(extra)
+    if not os.path.exists(binary):
+        say("✗ Il gioco non è compilato: prima la build"); return 2
+    os.makedirs(run_dir, exist_ok=True)
+    logf = os.path.join(os.path.expanduser("~/Library/Logs"), p.get("logName", "") + ".log")
+    pos = os.path.getsize(logf) if os.path.exists(logf) else 0
+    say("▶︎ Avvio del gioco per %d secondi" % secs)
+    def tick(t): progress(min(1, t / secs), "Prova del gioco (%d/%d s)" % (min(t, secs), secs))
+    t0 = time.time()
+    st, text, timed_out = stream(cmd, os.path.join(run_dir, "run.log"), env=env, timeout=secs, on_tick=tick)
+    elapsed = time.time() - t0
+    if os.path.exists(logf) and os.path.getsize(logf) > pos:
+        with open(logf, errors="replace") as f:
+            f.seek(pos); more = f.read()
+        if more.strip() and more.strip() not in text:
+            text += "\n" + more
+            write(os.path.join(run_dir, "game.log"), more)
+    errs = rs_errors.parse_run(text)
+    frames = [f for f in os.listdir(run_dir) if f.startswith(("frame", "shot_"))]
+    crashed = any(e["category"] == "crash" for e in errs) or (st not in (0, None) and not timed_out)
+    if timed_out and not crashed: outcome = "ancora in esecuzione dopo %d s" % secs
+    elif crashed: outcome = "crash dopo %.0f s" % elapsed
+    else: outcome = "chiuso da solo dopo %.0f s (codice %s)" % (elapsed, st)
+    blockers = [e for e in errs if e["severity"] in ("blocker", "error")]
+    prev = history()
+    result = dict(time=os.path.basename(run_dir), seconds=round(elapsed, 1), status=st, timed_out=timed_out, crashed=crashed,
+                  frame_captured=bool(frames), outcome=outcome, errors=len(errs), blockers=len(blockers),
+                  missing=len([e for e in errs if e["category"] == "funzione mancante"]))
+    note = ""
+    if prev:
+        try:
+            with open(os.path.join(LOGDIR, "test", prev[-1]["time"], "errors.json")) as f: old = {e["key"] for e in json.load(f)}
+            new = {e["key"] for e in errs}
+            result["fixed"], result["new"] = len(old - new), len(new - old)
+            note = "Rispetto al test precedente: %d problemi risolti, %d nuovi." % (result["fixed"], result["new"])
+        except OSError:
+            pass
+    write_json(os.path.join(run_dir, "result.json"), result)
+    write_json(os.path.join(run_dir, "errors.json"), errs)
+    write_json(os.path.join(ERRDIR, "test.json"), dict(status=1 if crashed else 0, time=result["time"],
+               note="Esito: %s. %s%s" % (outcome, "Il gioco ha disegnato almeno 300 frame. " if frames else "", note), errors=errs))
+    progress(1, "Prova finita: " + outcome)
+    say("Esito: " + outcome + ("  ·  300 frame disegnati" if frames else ""))
+    if note: say(note)
+    summary("Prova", errs, ok=not crashed and not blockers)
+    package(p)
+    return 0 if not crashed and not blockers else 1
 
-def write_errors_md():
-    parts = []
-    for kind, title in (("build", "Errori di build"), ("run", "Errori all'avvio (ultimo test)")):
-        fp = os.path.join(OUT, "%s_errors.json" % kind)
-        if os.path.exists(fp):
-            with open(fp) as f: d = json.load(f)
-            parts.append(errors_md(title, d["errors"], d.get("note", "")))
-    with open(os.path.join(OUT, "ERRORS.md"), "w") as f: f.write("\n".join(parts) or "Nessun log ancora.\n")
+def cmd_test(args):
+    if cmd_build([a for a in args if a == "--clean"]) != 0: return 1
+    return cmd_run(args)
 
 def summary(what, errs, ok):
     c = {s: len([e for e in errs if e["severity"] == s]) for s in ("blocker", "error", "warning")}
-    say("%s %s: %d bloccanti, %d errori, %d avvisi  →  dettagli in .recomp/ERRORS.md" % ("✓" if ok else "✗", what, c["blocker"], c["error"], c["warning"]))
+    say("%s %s: %d bloccanti, %d errori, %d avvisi  →  Errori/ERRORI.md" % ("✓" if ok else "✗", what, c["blocker"], c["error"], c["warning"]))
     for e in [e for e in errs if e["severity"] in ("blocker", "error")][:8]:
         say("   · [%s] %s%s" % (e["category"], e["title"], ("  (" + e["where"] + ")") if e["where"] else ""))
 
-def cmd_errors(args):
-    if "--json" in args:
-        out = {}
-        for kind in ("build", "run"):
-            fp = os.path.join(OUT, "%s_errors.json" % kind)
-            if os.path.exists(fp):
-                with open(fp) as f: out[kind] = json.load(f)
-        print(json.dumps(out, indent=1, ensure_ascii=False)); return 0
-    fp = os.path.join(OUT, "ERRORS.md")
-    print(open(fp).read() if os.path.exists(fp) else "Nessun errore registrato: esegui ./rs build o ./rs test.")
-    return 0
+# ----------------------------------------------------------------------------------------------------------------
+# the package for Claude Code: everything it needs, in the game folder
 
-def cmd_analyze(args):
-    p = load()
-    os.makedirs(OUT, exist_ok=True)
-    src = p["sourcePath"]
-    r = rs_analyze.analyze(src, framework(), "--deep" in args, binary=src)
-    with open(os.path.join(OUT, "analysis.json"), "w") as f: json.dump(r, f, indent=1, ensure_ascii=False)
-    with open(os.path.join(OUT, "REPORT.md"), "w") as f: f.write(rs_analyze.markdown(r))
-    say("Verdetto: %s (%d/100) → .recomp/REPORT.md" % (r["verdict"], r["score"]))
-    return 0
+def load_json(path):
+    try:
+        with open(path) as f: return json.load(f)
+    except (OSError, ValueError):
+        return None
 
-def cmd_status(args):
-    p = load()
-    b = os.path.join(PROJ, "build")
-    app = os.path.join(b, p["appName"] + ".app")
-    say("%s (%s)" % (p["name"], p["target"]))
-    say("  tradotto:       %s" % ("sì" if os.path.exists(os.path.join(PROJ, "gen", "tables.c")) else "no"))
-    if p["target"] == "win64" and not p.get("openGL"):
-        say("  driver Vulkan:  %s" % ("sì" if os.path.isdir(os.path.join(b, "kosmickrisp")) else "no (make kosmickrisp)"))
-    say("  app:            %s" % ("sì" if os.path.exists(app) else "no"))
+def package(p=None):
+    p = p or load()
+    fw = framework()
+    win = p["target"] == "win64"
+    for d in (REPORT, ERRDIR, LOGDIR, CLDIR): os.makedirs(d, exist_ok=True)
+    link = os.path.join(ROOT, "Framework")
+    if not os.path.lexists(link):
+        try: os.symlink(fw, link)
+        except OSError: pass
+    build = load_json(os.path.join(ERRDIR, "build.json"))
+    test = load_json(os.path.join(ERRDIR, "test.json"))
+    analysis = load_json(os.path.join(REPORT, "analisi.json"))
     h = history()
-    if h: say("  ultimo test:    %s — %s" % (h[-1]["time"], h[-1]["outcome"]))
+
+    # Errori/ERRORI.md
+    parts = []
+    if build: parts.append(rs_errors.errors_md("Errori di build", build["errors"], "Build %s: %s." % (build["time"], "riuscita" if build["status"] == 0 else "NON riuscita")))
+    if test: parts.append(rs_errors.errors_md("Errori nella prova del gioco", test["errors"], test.get("note", "")))
+    write(os.path.join(ERRDIR, "ERRORI.md"), "\n".join(parts) or "# Errori\n\nNessuna build ancora.\n")
+
+    # Claude/STORICO.md
+    L = ["# Storico delle prove", "", "| quando | esito | 300 frame | bloccanti | funzioni mancanti | risolti | nuovi |", "|---|---|---|---|---|---|---|"]
+    for r in reversed(h):
+        L.append("| %s | %s | %s | %d | %d | %s | %s |" % (r["time"], r["outcome"], "sì" if r["frame_captured"] else "no", r["blockers"], r["missing"],
+                                                          r.get("fixed", "—"), r.get("new", "—")))
+    write(os.path.join(CLDIR, "STORICO.md"), "\n".join(L) + "\n")
+    notes = os.path.join(CLDIR, "NOTE.md")
+    if not os.path.exists(notes):
+        write(notes, "# Note di lavoro\n\nClaude Code annota qui, a ogni sessione, cosa ha provato, cosa ha funzionato e cosa resta da fare.\n")
+
+    # state, in words
+    built_ok = build is not None and build["status"] == 0
+    last = h[-1] if h else None
+    if build is None: state, goal = "Il gioco non è ancora stato compilato.", "compilare il gioco e farlo arrivare al primo frame"
+    elif not built_ok: state, goal = "L'ultima build NON è riuscita.", "far riuscire la build, poi far arrivare il gioco al primo frame"
+    elif last is None: state, goal = "La build è riuscita; il gioco non è ancora stato provato.", "provare il gioco (`./rs run`) e sistemare cosa lo blocca"
+    elif last["crashed"]: state, goal = "Il gioco va in crash (%s)." % last["outcome"], "eliminare il crash e arrivare al primo frame"
+    elif not last["frame_captured"]: state, goal = "Il gioco non va in crash ma non arriva a disegnare 300 frame (%s)." % last["outcome"], "far arrivare il gioco a disegnare"
+    else: state, goal = "Il gioco parte e disegna (%s)." % last["outcome"], "sistemare i problemi rimasti (funzioni mancanti, grafica, audio, input) e ottimizzare le prestazioni"
+    top = [e for e in ((build or {}).get("errors", []) if not built_ok else (test or {}).get("errors", [])) if e["severity"] in ("blocker", "error", "warning")][:12]
+    top_md = "\n".join("- **%s** · %s: `%s`%s" % (e["severity"], e["category"], e["title"], (" — " + e["where"]) if e["where"] else "") for e in top) or "- nessuno"
+    verdict = "%s (%d/100)" % (analysis["verdict"], analysis["score"]) if analysis else "non calcolata"
+
+    write(os.path.join(CLDIR, "ATTIVITA.md"), f"""# Attività per Claude Code
+
+**Obiettivo:** {goal}.
+
+**Stato:** {state}
+
+Lavora a cicli:
+1. Scegli il problema più grave in `Errori/ERRORI.md` (prima i bloccanti, poi gli errori).
+2. Trova la causa: nel runtime o nel traduttore (`Framework/`), oppure nei file del gioco (`Sorgente/`).
+3. Correggi con una modifica mirata.
+4. Esegui `cd Sorgente && ./rs test` e controlla l'esito e `./rs history`.
+5. Annota in `Claude/NOTE.md` cosa hai fatto e cosa hai visto.
+
+Fermati quando l'obiettivo è raggiunto o quando serve una mia decisione, e riassumimi in italiano: cosa hai cambiato,
+l'esito dell'ultima prova, i prossimi passi.
+""")
+
+    write(os.path.join(ROOT, "CLAUDE.md"), f"""# {p['name']} → Apple Silicon (Recomp-Framework)
+
+This folder is a port of **{p['name']}** made with Recomp Studio. The game's {'Windows x86-64 executable' if win else '32-bit Intel Mac executable'}
+is statically translated to C, compiled for arm64 and linked with a native runtime that implements the original platform
+on macOS. **Talk to the user in Italian.** Start by reading `Claude/ATTIVITA.md` (the task) and `Claude/NOTE.md` (your notes so far).
+
+## Current state
+- {state}
+- Feasibility: {verdict} (`Report/fattibilita.md`)
+- Most important problems now (full list with explanations in `Errori/ERRORI.md`, raw data in `Errori/*.json`):
+{top_md}
+
+## Folder
+| Path | |
+|---|---|
+| `{p['appName']}.app` | the built game |
+| `Sorgente/` | the project: `Makefile`, `{'game.c' if win else 'game32.c'}`, {'`native.txt`, `patches.txt`' if win else '`hle.txt`'}, `gen/` (generated C, never edit by hand), `build/` |
+| `Framework/` | Recomp-Framework (link to `{fw}`, a git checkout): translator and runtime. Its `README.md` documents every option and diagnostic switch |
+| `Errori/` | readable errors of the last build and test |
+| `Log/` | `build.log`, `test/<time>/run.log` (+ `frame.ppm` / `shot_300.png` when the game drew 300 frames) |
+| `Report/` | feasibility analysis |
+| `Claude/` | `ATTIVITA.md` task, `NOTE.md` your notes (keep it updated), `STORICO.md` test history |
+
+The user's game copy is `{p['gameFolder']}`: **read only**, never modify it or copy it here.
+
+## Build and test (always through ./rs, from Sorgente/)
+- `./rs test` — translate if needed, compile, put the app here, run the game for 45 s, collect errors. Exit 0 = no crash and no blocking error.
+- `./rs build`, `./rs run --seconds 90 [VAR=value ...]` — the two halves; runtime switches as `VAR=value` (e.g. `RT_WATCHDOG=10`{', `RT_STRICT=1`' if win else ', `RT32_STRICT=1`'}).
+- `./rs errors`, `./rs history`.
+- Never run `make clean` (it deletes the Vulkan driver, which takes up to an hour to build). `./rs build --clean` keeps it.
+
+## Where fixes go
+{"- **Missing Windows function** (`[rt] unimplemented import dll!Name`): implement `void I_<dll>_dll_<Name>(CPU *c)` in `Framework/runtime/` (the file for that area: files.c, kernel32.c, user32.c, window.c, system.c …). Arguments `A0..A3` (rcx, rdx, r8, r9), `AN(n)` for n ≥ 4, floats `AF(n)`/`AD(n)`; return with `RET(v)`; guest pointers are host pointers (`PTR(a)`). Follow the neighbouring implementations and the Win32 documentation." if win else "- **Missing system function** (`[rt] unimplemented import _name`): implement `void I_<cname>(CPU *c)` in `Framework/mac32/runtime/` (libc2.c, cf.c, shims.c …). Arguments `ARG(i)`, return with `RET(v)`."}
+{"- **Game-specific**: `Sorgente/game.c` (the settings block between the Recomp Studio markers is rewritten by the app: put code after it), `native.txt` (`address name`: replace a guest function with a native one), `patches.txt` (`address code`: replace one instruction with C, registers as `C.<reg>`). Editing them re-translates automatically." if win else "- **Engine hooks**: `Sorgente/game32.c` (`game32_start`, `game32_frame`, input; call engine symbols with `guest_func(\"_Sym\")` and `guest_call`). Engine functions that talked to the old OS: list them in `hle.txt` (`address name`) and define `H_<name>(CPU *c)`. Likely entry points are in `Report/fattibilita.md`; `nm -arch i386 Sorgente/orig.bin` lists all symbols."}
+- **Translator** (`unsupported instruction`, `call to untranslated code`, a compile error inside `gen/`): `Framework/{'tools/recomp64.py' if win else 'mac32/tools/recomp32.py'}`; then `./rs build --clean`.
+- **Crash** (`[rt] signal …`): `native pc in …` = bug in the runtime; otherwise in translated code at the guest function shown; the stack lists guest return addresses. `RT_WATCHDOG=10` for hangs; probes and watchpoints in the framework README ("Diagnostics").
+- **Performance** (once it runs): framework README, "Profile-guided optimization", `-DRT_RELAX_FP`, native replacements of hot functions.
+
+## Rules
+- One focused change at a time, then `./rs test`. A green build is not enough: check the test outcome.
+- Framework changes must stay general (any game): commit them in `Framework/` on a branch `recompstudio/{p['appName']}`. Commit the game's changes in this folder's git repository. Never force-push or rewrite history.
+- Never touch the user's game files, never disable checks to hide errors.
+- Update `Claude/NOTE.md` at every cycle.
+""")
+
+    write(os.path.join(ROOT, "LEGGIMI.md"), f"""# {p['name']}
+
+- **{p['appName']}.app** — il gioco per Mac. Aprilo per giocare (trova da solo la tua copia del gioco).
+- **Errori/ERRORI.md** — cosa non va, spiegato.
+- **Report/fattibilita.md** — quanto è difficile questo porting e perché.
+- **Log/** — i log completi di build e prove.
+- **Claude/** — attività, note e storico per Claude Code.
+- **Sorgente/** e **Framework/** — il codice: lo modifica Claude Code.
+
+## Sistemare i bug con Claude Code
+1. Apri Claude Code (app desktop) e scegli questa cartella come cartella di lavoro.
+2. Scrivi: «Leggi Claude/ATTIVITA.md e inizia.»
+3. Quando ha finito, torna in Recomp Studio e premi **Ricompila** (o lascia che Claude esegua `./rs test`).
+""")
+
+    settings = os.path.join(ROOT, ".claude", "settings.json")
+    write_json(settings, {"permissions": {
+        "additionalDirectories": [fw],
+        "allow": ["Bash(./rs:*)", "Bash(cd Sorgente && ./rs:*)", "Bash(make gen:*)", "Bash(make app:*)", "Bash(make -j*)",
+                  "Bash(nm:*)", "Bash(otool:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)",
+                  "Bash(git commit:*)", "Read(%s/**)" % fw, "Edit(%s/**)" % fw],
+        "deny": ["Bash(make clean:*)", "Edit(%s/**)" % p["gameFolder"], "Bash(git push --force:*)"]}})
+    return 0
+
+def cmd_package(args): return package()
+
+def cmd_errors(args):
+    fp = os.path.join(ERRDIR, "ERRORI.md")
+    print(open(fp).read() if os.path.exists(fp) else "Nessun errore registrato.")
     return 0
 
 def cmd_history(args):
     for r in history():
-        say("%s  %-40s  bloccanti %d  mancanti %d%s" % (r["time"], r["outcome"], r["blockers"], r["missing"],
+        say("%s  %-36s  bloccanti %d  mancanti %d%s" % (r["time"], r["outcome"], r["blockers"], r["missing"],
                                                        ("  (+%d risolti, %d nuovi)" % (r["fixed"], r["new"])) if "fixed" in r else ""))
     return 0
 
-# ----------------------------------------------------------------------------------------------------------------
-# Claude Code hand-off
-
-def cmd_handoff(args):
+def cmd_analyze(args):
     p = load()
-    fw = framework()
-    os.makedirs(OUT, exist_ok=True)
-    if not os.path.exists(os.path.join(OUT, "REPORT.md")): cmd_analyze([])
-    write_errors_md()
-    win = p["target"] == "win64"
-    src = "game.c" if win else "game32.c"
-    h = history()
-    last = h[-1]["outcome"] if h else "nessun test ancora"
-    try:
-        with open(os.path.join(OUT, "analysis.json")) as f: a = json.load(f)
-        verdict = "%s (%d/100)" % (a["verdict"], a["score"])
-    except Exception:
-        verdict = "—"
-    claude_md = f"""# {p['name']}: Recomp-Framework port (Recomp Studio project)
-
-This folder ports **{p['name']}** to Apple Silicon with [Recomp-Framework]({fw}): the game's
-{'Windows x86-64 executable' if win else '32-bit Intel Mac executable'} is statically translated to C, compiled for arm64
-and linked with a native runtime that implements the original platform on macOS.
-Communicate with the user **in Italian**.
-
-## Paths
-- Project (this folder): `{PROJ}`
-- Framework (translator + runtime, a git checkout): `{fw}`
-- The user's game copy (READ ONLY, never modify or copy it into the repo): `{p['gameFolder']}`
-- Original executable: `{p['sourcePath']}` (linked as `{'orig.exe' if win else 'orig.bin'}`)
-
-## The loop: fix → rebuild → test
-Use the project tool, never raw make unless needed:
-- `./rs test` — translate if needed, build, run the game for 45 s, parse logs. Exit 0 = no crash and no blocking error.
-- `./rs build` / `./rs run --seconds 90 [VAR=value ...]` — the two halves. Runtime switches go as VAR=value (e.g. `RT_WATCHDOG=10`).
-- `./rs errors` — readable errors of the last build and run (also in `.recomp/ERRORS.md`, JSON in `.recomp/*_errors.json`).
-- `./rs history` — outcome of every test, with problems fixed/new since the previous one.
-- Raw logs: `.recomp/build.log`, `.recomp/runs/<time>/run.log`. A captured frame (`frame.ppm` / `shot_300.png`) means the game rendered.
-- The Vulkan driver (`make kosmickrisp`) takes up to an hour: don't rebuild it, and never run `make clean` (it deletes it).
-
-## Where fixes go
-{"- **Missing Windows function** (`[rt] unimplemented import dll!Name`): implement `void I_<dll>_dll_<Name>(CPU *c)` in the framework's `runtime/` (the file for that area: files.c, kernel32.c, user32.c, window.c, system.c …). Arguments: `A0..A3` (rcx, rdx, r8, r9), `AN(n)` for n ≥ 4, floats `AF(n)`/`AD(n)`; return with `RET(v)`. Guest pointers are host pointers: `PTR(a)`. Follow the neighbouring implementations and Win32 semantics." if win else "- **Missing system function** (`[rt] unimplemented import _name`): implement `void I_<cname>(CPU *c)` in `mac32/runtime/` (libc2.c, cf.c, shims.c …). Arguments: `ARG(i)` (stack), return with `RET(v)`."}
-{"- **Game-specific behaviour**: `game.c` (settings block is managed by Recomp Studio: edit the fields from the app, or keep the markers), `native.txt` (guest function → native replacement: `address name`), `patches.txt` (single instruction → C: `address code`, registers as `C.<reg>`). Changes to these trigger re-translation automatically." if win else "- **Engine hooks**: `game32.c` (`game32_start`, `game32_frame`, input hooks; call engine symbols with `guest_func(\"_Sym\")` + `guest_call`). Engine functions that talked to the old OS: replace via `hle.txt` (`address name`) and define `H_<name>(CPU *c)`. `.recomp/REPORT.md` lists likely entry points; `nm -arch i386 orig.bin` lists all symbols."}
-- **Translator problems** (`unsupported instruction`, `call to untranslated code`, wrong C in `gen/`): `{fw}/{'tools/recomp64.py' if win else 'mac32/tools/recomp32.py'}`. After changing it, delete `gen/` so `./rs build` re-translates.
-- **Crashes** (`[rt] signal …`): `native pc in …` means the bug is in the runtime; otherwise it's in translated code at the guest function shown. The stack lists guest return addresses. Use `RT_WATCHDOG=10` for hangs and `--probes` / `rt_watch` (see the framework README, "Diagnostics").
-- The framework README (`{fw}/README.md`) documents every option and diagnostic switch: read it before larger changes.
-
-## Rules
-- Make one focused change at a time, then `./rs test`. Don't stop at the first green build: check the run outcome.
-- Keep framework changes general (they should work for any game) and commit them in the framework repo on a branch named `recompstudio/{p['appName']}`; commit project changes here. Never force-push or rewrite history.
-- Never modify the user's game files. Never disable checks to hide errors.
-- Keep `.recomp/NOTES.md` updated: what you tried, what worked, what's next. Read it first when you start.
-
-## Current status
-- Feasibility: {verdict} — details in `.recomp/REPORT.md`
-- Last test: {last}
-- Errors: `.recomp/ERRORS.md`
-"""
-    with open(os.path.join(PROJ, "CLAUDE.md"), "w") as f: f.write(claude_md)
-    os.makedirs(os.path.join(PROJ, ".claude"), exist_ok=True)
-    settings = os.path.join(PROJ, ".claude", "settings.json")
-    if not os.path.exists(settings):
-        with open(settings, "w") as f:
-            json.dump({"permissions": {"allow": ["Bash(./rs:*)", "Bash(make gen:*)", "Bash(make app:*)", "Bash(make -j*)",
-                                                 "Bash(nm:*)", "Bash(otool:*)", "Bash(git status:*)", "Bash(git diff:*)",
-                                                 "Bash(git log:*)", "Read(%s/**)" % fw, "Edit(%s/**)" % fw],
-                                       "deny": ["Bash(make clean:*)", "Edit(%s/**)" % p["gameFolder"]]}}, f, indent=2)
-    notes = os.path.join(OUT, "NOTES.md")
-    if not os.path.exists(notes):
-        with open(notes, "w") as f: f.write("# Note di lavoro\n\n(Claude Code aggiorna questo file a ogni sessione.)\n")
-    goal = "far partire il gioco fino al primo frame senza crash" if not h or h[-1].get("crashed") or not h[-1].get("frame_captured") else \
-           "ridurre gli errori rimasti e migliorare stabilità e prestazioni"
-    task = f"""Leggi CLAUDE.md, .recomp/NOTES.md, .recomp/REPORT.md e .recomp/ERRORS.md.
-
-Obiettivo di questa sessione: {goal} per {p['name']}.
-
-Lavora a cicli: scegli il problema bloccante più importante in .recomp/ERRORS.md, trova la causa (nel runtime del
-framework, nel traduttore o nei file del progetto), correggilo, poi esegui `./rs test` e confronta l'esito con quello
-precedente (`./rs history`). Ripeti finché l'obiettivo è raggiunto o finché sei bloccato da qualcosa che richiede una
-decisione mia. Aggiorna .recomp/NOTES.md a ogni ciclo. Alla fine riassumimi in italiano cosa hai cambiato, l'esito
-dell'ultimo test e i prossimi passi.
-"""
-    with open(os.path.join(OUT, "TASK.md"), "w") as f: f.write(task)
-    say("✓ Pacchetto per Claude Code pronto: CLAUDE.md, .claude/settings.json, .recomp/TASK.md")
-    say("  Avvio: cd %s && claude --add-dir %s \"$(cat .recomp/TASK.md)\"" % (PROJ, fw))
+    progress(-1, "Analisi")
+    r = rs_analyze.analyze(p["sourcePath"], framework(), "--deep" in args, binary=p["sourcePath"])
+    write_json(os.path.join(REPORT, "analisi.json"), r)
+    write(os.path.join(REPORT, "fattibilita.md"), rs_analyze.markdown(r))
+    say("Verdetto: %s (%d/100) → Report/fattibilita.md" % (r["verdict"], r["score"]))
+    package(p)
     return 0
 
-COMMANDS = dict(status=cmd_status, analyze=cmd_analyze, build=cmd_build, run=cmd_run, test=cmd_test, errors=cmd_errors,
-                handoff=cmd_handoff, history=cmd_history)
+def cmd_status(args):
+    p = load()
+    say("%s (%s)" % (p["name"], p["target"]))
+    say("  tradotto: %s" % ("sì" if os.path.exists(os.path.join(SRC, "gen", "tables.c")) else "no"))
+    say("  app:      %s" % ("sì" if os.path.isdir(app_path(p)) else "no"))
+    h = history()
+    if h: say("  ultima prova: %s — %s" % (h[-1]["time"], h[-1]["outcome"]))
+    return 0
+
+COMMANDS = dict(build=cmd_build, run=cmd_run, test=cmd_test, errors=cmd_errors, history=cmd_history, analyze=cmd_analyze,
+                package=cmd_package, handoff=cmd_package, status=cmd_status)
 
 def main():
     a = sys.argv[1:]

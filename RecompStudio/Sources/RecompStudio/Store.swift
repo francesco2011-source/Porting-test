@@ -1,27 +1,27 @@
 import Foundation
 import AppKit
 
-enum SidebarItem: Hashable {
-    case setup
-    case steam
-    case project(String)
-}
-
 @MainActor
 final class Store: ObservableObject {
     @Published var projects: [Project] = []
-    @Published var selection: SidebarItem? = .setup
-    @Published var showNewProject = false
+    @Published var currentID: String? {
+        didSet { UserDefaults.standard.set(currentID, forKey: "currentGame") }
+    }
     @Published var error: String?
+    /// A dropped game that cannot be ported (shown with its report, no project made).
+    @Published var rejected: Analysis?
+    @Published var analyzing = false
+
+    var current: Project? { projects.first { $0.id == currentID } }
+
+    init() { currentID = UserDefaults.standard.string(forKey: "currentGame") }
 
     func reload() {
         Paths.ensureWorkspace()
         let dirs = (try? FileManager.default.contentsOfDirectory(at: Paths.projects, includingPropertiesForKeys: nil)) ?? []
         projects = dirs.compactMap { Project.load($0) }.sorted { $0.createdAt > $1.createdAt }
-        if case .project(let id)? = selection, !projects.contains(where: { $0.id == id }) { selection = .setup }
+        if current == nil { currentID = projects.first?.id }
     }
-
-    func project(_ id: String) -> Project? { projects.first { $0.id == id } }
 
     func update(_ p: Project) {
         do {
@@ -30,26 +30,58 @@ final class Store: ObservableObject {
         } catch { self.error = "Salvataggio non riuscito: \(error.localizedDescription)" }
     }
 
-    /// Create the project folder: Makefile, source, link to the game's executable.
-    func create(_ p: Project, analysisDir: URL? = nil) throws {
+    /// Drop → analysis → project (when the game can be ported).
+    func addGame(_ url: URL, runner: Runner) async {
+        guard Paths.frameworkReady else { error = "Prima installa gli strumenti (riquadro 2)."; return }
+        rejected = nil
+        analyzing = true
+        defer { analyzing = false }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("recompstudio-\(UUID().uuidString.prefix(8))")
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let json = work.appendingPathComponent("analisi.json"), md = work.appendingPathComponent("fattibilita.md")
+        Engine.sync()
+        let st = await runner.run(Engine.analyzeCommand(url.path, deep: false, json: json, md: md), title: "Analisi del gioco")
+        guard st == 0, let a = Analysis.load(json) else { error = "Analisi non riuscita (vedi Dettagli)."; return }
+        guard a.kind == "win64" || a.kind == "mac32", let b = a.binary else { rejected = a; return }
+        let bu = URL(fileURLWithPath: b)
+        let kind = BinaryInspector.inspect(bu)
+        guard kind.supported else { rejected = a; return }
+        var p = Project()
+        p.derive(from: bu, kind: kind)
+        let g = (a.graphics ?? []).joined(separator: " ")
+        if p.target == .win64 && g.contains("OpenGL") && !g.contains("Vulkan") { p.openGL = true }
+        if let existing = projects.first(where: { $0.appName == p.appName }) {
+            // the same game again: refresh its report
+            let rep = existing.folder.appendingPathComponent("Report")
+            try? FileManager.default.createDirectory(at: rep, withIntermediateDirectories: true)
+            for f in ["analisi.json", "fattibilita.md"] {
+                try? FileManager.default.removeItem(at: rep.appendingPathComponent(f))
+                try? FileManager.default.copyItem(at: work.appendingPathComponent(f), to: rep.appendingPathComponent(f))
+            }
+            currentID = existing.id
+            return
+        }
+        do { try create(p, analysisDir: work) } catch { self.error = error.localizedDescription }
+    }
+
+    /// Create the game folder: Sorgente/ with Makefile, source and ./rs; Report/; the Claude package; git.
+    func create(_ p: Project, analysisDir: URL?) throws {
         let fm = FileManager.default
-        guard Paths.frameworkReady else { throw msg("Prima scarica Recomp-Framework (sezione Configurazione).") }
-        guard !fm.fileExists(atPath: p.folder.path) else { throw msg("Esiste già un progetto chiamato \(p.appName).") }
-        try fm.createDirectory(at: p.folder, withIntermediateDirectories: true)
+        let src = p.sourceDir
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)
         do {
-            try Generator.makefile(p).write(to: p.folder.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
-            try Generator.newSource(p).write(to: p.folder.appendingPathComponent(p.sourceFile), atomically: true, encoding: .utf8)
+            try Generator.makefile(p).write(to: src.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
+            try Generator.newSource(p).write(to: src.appendingPathComponent(p.sourceFile), atomically: true, encoding: .utf8)
             let tmpl = p.target == .win64 ? Paths.framework.appendingPathComponent("template")
                                           : Paths.framework.appendingPathComponent("mac32/template")
             for f in (p.target == .win64 ? ["native.txt", "patches.txt"] : ["hle.txt"]) {
-                let src = tmpl.appendingPathComponent(f), dst = p.folder.appendingPathComponent(f)
-                if fm.fileExists(atPath: src.path) { try fm.copyItem(at: src, to: dst) }
-                else { try "".write(to: dst, atomically: true, encoding: .utf8) }
+                let s = tmpl.appendingPathComponent(f), d = src.appendingPathComponent(f)
+                if fm.fileExists(atPath: s.path) { try fm.copyItem(at: s, to: d) } else { try "".write(to: d, atomically: true, encoding: .utf8) }
             }
             if p.target == .win64 {
-                try fm.createSymbolicLink(atPath: p.folder.appendingPathComponent("orig.exe").path, withDestinationPath: p.sourcePath)
+                try fm.createSymbolicLink(atPath: src.appendingPathComponent("orig.exe").path, withDestinationPath: p.sourcePath)
             } else {
-                let dst = p.folder.appendingPathComponent("orig.bin").path
+                let dst = src.appendingPathComponent("orig.bin").path
                 if case .mac32(_, _, true) = BinaryInspector.inspect(URL(fileURLWithPath: p.sourcePath)) {
                     let r = Runner.capture("lipo -thin i386 \(sh(p.sourcePath)) -output \(sh(dst))")
                     if r.status != 0 { throw msg("Estrazione della parte i386 non riuscita: \(r.output)") }
@@ -57,39 +89,46 @@ final class Store: ObservableObject {
                     try fm.createSymbolicLink(atPath: dst, withDestinationPath: p.sourcePath)
                 }
             }
-            try "build/\ngen/\nexternal/\npgo/\norig.exe\norig.bin\n.recomp/runs/\n.recomp/*.log\n.recomp/*.part\n"
-                .write(to: p.folder.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
-            let rs = p.folder.appendingPathComponent("rs")
-            try Engine.wrapper().write(to: rs, atomically: true, encoding: .utf8)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rs.path)
-            let dot = p.folder.appendingPathComponent(".recomp")
-            try fm.createDirectory(at: dot, withIntermediateDirectories: true)
+            writeWrapper(p)
             if let analysisDir {
-                for f in ["analysis.json", "REPORT.md"] {
-                    let s = analysisDir.appendingPathComponent(f)
-                    if fm.fileExists(atPath: s.path) { try? fm.copyItem(at: s, to: dot.appendingPathComponent(f)) }
+                let rep = p.folder.appendingPathComponent("Report")
+                try fm.createDirectory(at: rep, withIntermediateDirectories: true)
+                for f in ["analisi.json", "fattibilita.md"] where fm.fileExists(atPath: analysisDir.appendingPathComponent(f).path) {
+                    try? fm.copyItem(at: analysisDir.appendingPathComponent(f), to: rep.appendingPathComponent(f))
                 }
             }
+            try "Sorgente/build/\nSorgente/gen/\nSorgente/external/\nSorgente/pgo/\nSorgente/orig.exe\nSorgente/orig.bin\n*.app\nLog/\nFramework\n"
+                .write(to: p.folder.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
             try p.save()
-            // a git repository, so every change (yours or Claude Code's) can be seen and undone
-            _ = Runner.capture("cd \(sh(p.folder)) && git init -q && git add -A && git -c user.name='Recomp Studio' -c user.email='recompstudio@localhost' commit -qm 'Progetto generato da Recomp Studio'")
+            _ = Runner.capture("cd \(sh(src)) && ./rs package")
+            _ = Runner.capture("cd \(sh(p.folder)) && git init -q && git add -A && git -c user.name='Recomp Studio' -c user.email='recompstudio@localhost' commit -qm 'Gioco aggiunto con Recomp Studio'")
         } catch {
             try? fm.removeItem(at: p.folder)
             throw error
         }
         reload()
-        selection = .project(p.id)
+        currentID = p.id
     }
 
-    /// Rewrite Makefile and the managed block of game.c / game32.c from the settings.
+    func writeWrapper(_ p: Project) {
+        Engine.sync()
+        let rs = p.sourceDir.appendingPathComponent("rs")
+        let want = Engine.wrapper()
+        if (try? String(contentsOf: rs, encoding: .utf8)) != want {
+            try? want.write(to: rs, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rs.path)
+        }
+    }
+
+    /// Rewrite the Makefile and the managed block of game.c / game32.c from the settings.
     func regenerate(_ p: Project) {
         do {
-            try Generator.makefile(p).write(to: p.folder.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
-            let src = p.folder.appendingPathComponent(p.sourceFile)
+            try Generator.makefile(p).write(to: p.sourceDir.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
+            let src = p.sourceDir.appendingPathComponent(p.sourceFile)
             if let old = try? String(contentsOf: src, encoding: .utf8) {
                 let new = Generator.updateSource(old, p)
                 if new == old && !old.contains(Generator.begin) {
-                    self.error = "\(p.sourceFile) non contiene il blocco gestito da Recomp Studio: modificalo a mano."
+                    self.error = "\(p.sourceFile) non contiene più il blocco di Recomp Studio: le impostazioni vanno cambiate a mano."
                 } else { try new.write(to: src, atomically: true, encoding: .utf8) }
             } else {
                 try Generator.newSource(p).write(to: src, atomically: true, encoding: .utf8)
@@ -98,26 +137,13 @@ final class Store: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    /// Projects made before the engine existed (or after moving the workspace) get the ./rs wrapper.
-    func ensureEngine(_ p: Project) {
-        Engine.sync()
-        let rs = p.folder.appendingPathComponent("rs")
-        let want = Engine.wrapper()
-        if (try? String(contentsOf: rs, encoding: .utf8)) != want {
-            try? want.write(to: rs, atomically: true, encoding: .utf8)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rs.path)
-        }
-    }
-
     func delete(_ p: Project) {
         NSWorkspace.shared.recycle([p.folder]) { _, _ in
-            Task { @MainActor in self.reload() }
+            Task { @MainActor in
+                if self.currentID == p.id { self.currentID = nil }
+                self.reload()
+            }
         }
-    }
-
-    /// Another project that already has the Vulkan driver built (it takes a long time to build).
-    func projectWithDriver(except id: String) -> Project? {
-        projects.first { $0.id != id && $0.hasDriver }
     }
 
     private func msg(_ s: String) -> NSError { NSError(domain: "RecompStudio", code: 1, userInfo: [NSLocalizedDescriptionKey: s]) }

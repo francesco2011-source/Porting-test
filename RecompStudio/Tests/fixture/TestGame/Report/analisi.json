@@ -1,0 +1,135 @@
+{
+ "input": "/tmp/claude-0/s/252666805612/scratchpad/game/steamapps/common/TestGame",
+ "candidates": [
+  {
+   "path": "/tmp/claude-0/s/252666805612/scratchpad/game/steamapps/common/TestGame/TestGame.exe",
+   "kind": "win64",
+   "score": 75,
+   "reason": "Windows 64-bit, nome simile alla cartella"
+  },
+  {
+   "path": "/tmp/claude-0/s/252666805612/scratchpad/game/steamapps/common/TestGame/setup.exe",
+   "kind": "win32",
+   "score": -30,
+   "reason": "Windows 32-bit, sembra uno strumento di supporto"
+  }
+ ],
+ "binary": "/tmp/claude-0/s/252666805612/scratchpad/game/steamapps/common/TestGame/TestGame.exe",
+ "kind": "win64",
+ "kind_label": "Windows x86-64",
+ "game_folder": "/tmp/claude-0/s/252666805612/scratchpad/game/steamapps/common/TestGame",
+ "stats": {
+  "size_mb": 0.1,
+  "functions": 235,
+  "image_base": "0x140000000",
+  "sections": [
+   {
+    "name": ".text",
+    "size": 55225,
+    "entropy": 6.4,
+    "code": true
+   },
+   {
+    "name": ".rdata",
+    "size": 14722,
+    "entropy": 4.95,
+    "code": false
+   },
+   {
+    "name": ".data",
+    "size": 16688,
+    "entropy": 1.88,
+    "code": false
+   },
+   {
+    "name": ".pdata",
+    "size": 2820,
+    "entropy": 4.83,
+    "code": false
+   },
+   {
+    "name": ".rsrc",
+    "size": 21492,
+    "entropy": 5.48,
+    "code": false
+   },
+   {
+    "name": ".reloc",
+    "size": 842,
+    "entropy": 2.87,
+    "code": false
+   }
+  ]
+ },
+ "engine": null,
+ "imports": {
+  "total": 94,
+  "implemented": 84,
+  "coverage": 89.4,
+  "known_runtime_functions": 1276,
+  "dlls": [
+   {
+    "name": "kernel32.dll",
+    "count": 85,
+    "missing": 6,
+    "system": true,
+    "bundled": false
+   },
+   {
+    "name": "shlwapi.dll",
+    "count": 3,
+    "missing": 3,
+    "system": true,
+    "bundled": false
+   },
+   {
+    "name": "user32.dll",
+    "count": 6,
+    "missing": 1,
+    "system": true,
+    "bundled": false
+   }
+  ],
+  "missing": [
+   "kernel32.dll!FormatMessageW",
+   "kernel32.dll!GetExitCodeProcess",
+   "kernel32.dll!QueryInformationJobObject",
+   "kernel32.dll!RtlUnwindEx",
+   "kernel32.dll!SetConsoleCtrlHandler",
+   "kernel32.dll!SetHandleInformation",
+   "shlwapi.dll!PathCombineW",
+   "shlwapi.dll!PathRemoveFileSpecW",
+   "shlwapi.dll!StrStrIW",
+   "user32.dll!WaitForInputIdle"
+  ],
+  "delay_loaded": []
+ },
+ "graphics": [],
+ "deep": null,
+ "factors": [
+  {
+   "severity": "info",
+   "title": "API grafica non riconosciuta",
+   "detail": "Nessuna API grafica importata direttamente: il gioco forse la carica da una DLL del motore.",
+   "impact": 5,
+   "id": "nographics"
+  },
+  {
+   "severity": "info",
+   "title": "Funzioni Windows: 84/94 già implementate (89%)",
+   "detail": "Mancano 10 funzioni: se il gioco le chiama, vanno scritte nel runtime. Molte sono rare o banali.",
+   "impact": 5.0,
+   "id": "coverage"
+  },
+  {
+   "severity": "info",
+   "title": "Analisi approfondita non disponibile",
+   "detail": "Serve capstone nell'ambiente Python.",
+   "impact": 0,
+   "id": "nodeep"
+  }
+ ],
+ "score": 90,
+ "verdict": "Facile",
+ "verdict_detail": "Buone probabilità che parta con poche modifiche."
+}

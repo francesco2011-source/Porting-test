@@ -15,6 +15,17 @@ final class Runner: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var title = ""
     @Published var lastExit: Int32? = nil
+    /// From the engine's "@@progress <fraction> <text>" lines: 0…1, or negative while a step has no count.
+    @Published private(set) var progress: Double = -1
+    @Published private(set) var stage = ""
+    @Published private(set) var startedAt: Date?
+
+    /// Seconds left, from the progress so far (nil until there is enough to go on).
+    func remaining(at now: Date) -> TimeInterval? {
+        guard let s = startedAt, progress > 0.04, progress < 1 else { return nil }
+        let el = now.timeIntervalSince(s)
+        return el * (1 - progress) / progress
+    }
 
     private var nextID = 0
     private var process: Process?
@@ -29,6 +40,12 @@ final class Runner: ObservableObject {
 
     func append(_ s: String, _ kind: Line.Kind = .out) {
         for l in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            if l.hasPrefix("@@progress ") {
+                let parts = l.dropFirst("@@progress ".count).split(separator: " ", maxSplits: 1)
+                if let f = parts.first.flatMap({ Double($0) }) { progress = f }
+                if parts.count > 1 { stage = String(parts[1]) }
+                continue
+            }
             lines.append(Line(id: nextID, text: String(l), kind: kind)); nextID += 1
         }
         if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
@@ -52,7 +69,8 @@ final class Runner: ObservableObject {
         isRunning = true
         cancelled = false
         self.title = title ?? command
-        defer { isRunning = false; self.title = "" }
+        progress = -1; stage = self.title; startedAt = Date()
+        defer { isRunning = false; self.title = ""; startedAt = nil }
         return await launch(command, dir: dir, env: env)
     }
 
@@ -64,8 +82,12 @@ final class Runner: ObservableObject {
         isRunning = true
         cancelled = false
         defer { isRunning = false; title = "" }
+        startedAt = Date()
+        defer { startedAt = nil }
         for (i, s) in steps.enumerated() {
             title = s.title
+            stage = s.title
+            progress = Double(i) / Double(max(steps.count, 1))
             onStep?(i, nil)
             append("▶︎ \(s.title)", .ok)
             let status = await launch(s.command, dir: s.dir, env: s.env)

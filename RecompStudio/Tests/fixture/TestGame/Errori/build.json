@@ -1,0 +1,29 @@
+{
+ "status": 0,
+ "time": "20261206-093944",
+ "note": "",
+ "errors": [
+  {
+   "severity": "warning",
+   "category": "traduzione",
+   "title": "1 tipi di istruzioni non supportate",
+   "detail": "vpxor ×3",
+   "hint": "Queste istruzioni diventano un arresto (bad_insn) se eseguite. Se sono AVX in percorsi scelti con CPUID, spesso non vengono mai eseguite. Altrimenti vanno aggiunte al traduttore o sostituite con patches.txt.",
+   "where": "",
+   "raw": [],
+   "count": 1,
+   "key": "unsupported"
+  },
+  {
+   "severity": "info",
+   "category": "traduzione",
+   "title": "translated 900 functions (0 native), 90 imports referenced",
+   "detail": "",
+   "hint": "",
+   "where": "",
+   "raw": [],
+   "count": 1,
+   "key": "translated"
+  }
+ ]
+}

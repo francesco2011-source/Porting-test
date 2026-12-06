@@ -1,0 +1,44 @@
+{
+ "status": 1,
+ "time": "20261206-093947",
+ "note": "Esito: crash dopo 4 s. Rispetto al test precedente: 1 problemi risolti, 2 nuovi.",
+ "errors": [
+  {
+   "severity": "blocker",
+   "category": "crash",
+   "title": "SIGSEGV su indirizzo 0x0",
+   "detail": "",
+   "hint": "Il gioco è andato in crash. Le righe 'native pc' dicono se è successo nel runtime (bug di una funzione Windows) o nel codice tradotto. Lo stack contiene gli indirizzi delle funzioni chiamanti.",
+   "where": "funzione del gioco 0x140005000",
+   "raw": [
+    "[rt] signal 11 at address 0x0 (guest function 0x140005000)",
+    "[rt] native pc in I_kernel32_dll_GetFileType+0x20",
+    "  in function 0x140005000; stack: 140001000 140002000"
+   ],
+   "count": 1,
+   "key": "crash|11|0x140005000"
+  },
+  {
+   "severity": "warning",
+   "category": "dll mancante",
+   "title": "LoadLibrary(xinput1_3.dll)",
+   "detail": "",
+   "hint": "Il gioco cerca una DLL che non esiste nel runtime. Se è una DLL del gioco con codice, va tradotta come modulo; se è di sistema, va implementata.",
+   "where": "",
+   "raw": [],
+   "count": 1,
+   "key": "loadlib|xinput1_3.dll"
+  },
+  {
+   "severity": "warning",
+   "category": "funzione mancante",
+   "title": "kernel32.dll!FormatMessageW",
+   "detail": "",
+   "hint": "Il gioco ha chiamato una funzione kernel32.dll che il runtime non implementa (ha ricevuto 0). Va scritta come void I_kernel32_dll_FormatMessageW(CPU *c) nel runtime del framework.",
+   "where": "",
+   "raw": [],
+   "count": 1,
+   "key": "unimpl|kernel32.dll!FormatMessageW"
+  }
+ ]
+}

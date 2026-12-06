@@ -16,18 +16,22 @@ jobs:
       - name: Check the Python engine
         working-directory: RecompStudio
         run: python3 -m py_compile Tools/*.py
-      - name: Smoke test (launch for a few seconds, take a screenshot)
+      - name: Smoke test with a sample game (launch, screenshot into the log)
         working-directory: RecompStudio
         run: |
+          mkdir -p ~/RecompStudio/Recomp-Framework ~/RecompStudio/Giochi
+          touch ~/RecompStudio/Recomp-Framework/recomp.mk
+          cp -R Tests/fixture/TestGame ~/RecompStudio/Giochi/
+          (cd ~/RecompStudio/Giochi/TestGame/Sorgente && python3 "$GITHUB_WORKSPACE/RecompStudio/Tools/rs.py" package && ls ..)
           "build/Recomp Studio.app/Contents/MacOS/RecompStudio" &
           PID=$!
-          sleep 12
+          sleep 15
           screencapture -x build/screenshot.png || true
           kill -0 $PID && echo "still running" && kill $PID
-      - uses: actions/upload-artifact@v4
-        with:
-          name: screenshot
-          path: RecompStudio/build/screenshot.png
+          if [ -f build/screenshot.png ]; then
+            sips --resampleWidth 1100 build/screenshot.png --out build/shot-small.png >/dev/null
+            echo "SCREENSHOT-BEGIN"; base64 -i build/shot-small.png; echo "SCREENSHOT-END"
+          fi
       - name: Zip
         working-directory: RecompStudio/build
         run: ditto -c -k --keepParent "Recomp Studio.app" RecompStudio.zip

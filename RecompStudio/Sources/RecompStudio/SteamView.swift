@@ -37,7 +37,7 @@ struct SteamView: View {
                     ForEach(store.projects.filter { $0.target == .win64 }) { p in Text(p.name).tag(p.id) }
                 }
                 .onChange(of: selected) { _, id in
-                    guard let p = store.project(id) else { return }
+                    guard let p = store.projects.first(where: { $0.id == id }) else { return }
                     appID = p.steamAppID == 0 ? "" : String(p.steamAppID)
                     appPath = Paths.exists("/Applications/\(p.appName).app") ? "/Applications/\(p.appName).app" : p.builtApp.path
                     exePattern = p.exe

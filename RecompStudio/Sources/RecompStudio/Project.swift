@@ -50,13 +50,16 @@ struct Project: Codable, Identifiable, Hashable {
     var createdAt = Date()
 
     var id: String { appName }
+    /// The game's organised folder: <App>.app, CLAUDE.md, Report/, Errori/, Log/, Claude/, Sorgente/, Framework.
     var folder: URL { Paths.projects.appendingPathComponent(appName) }
-    var buildDir: URL { folder.appendingPathComponent("build") }
+    var sourceDir: URL { folder.appendingPathComponent("Sorgente") }
+    var buildDir: URL { sourceDir.appendingPathComponent("build") }
     var logFile: URL { Paths.logs.appendingPathComponent(logName + ".log") }
-    var builtApp: URL { buildDir.appendingPathComponent("\(appName).app") }
+    var builtApp: URL { folder.appendingPathComponent("\(appName).app") }
     var sourceFile: String { target == .win64 ? "game.c" : "game32.c" }
+    var needsVulkan: Bool { target == .win64 && !openGL }
     var hasDriver: Bool { Paths.exists(buildDir.appendingPathComponent("kosmickrisp/libvulkan_kosmickrisp.dylib").path) }
-    var isTranslated: Bool { Paths.exists(folder.appendingPathComponent("gen/tables.c").path) }
+    var isTranslated: Bool { Paths.exists(sourceDir.appendingPathComponent("gen/tables.c").path) }
     var isBuilt: Bool { Paths.exists(builtApp.path) }
     var macResources: String {
         appBundle.isEmpty ? gameFolder : URL(fileURLWithPath: appBundle).appendingPathComponent("Contents/Resources").path
@@ -68,11 +71,12 @@ struct Project: Codable, Identifiable, Hashable {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         enc.dateEncodingStrategy = .iso8601
-        try enc.encode(self).write(to: folder.appendingPathComponent(Project.metaFile))
+        try enc.encode(self).write(to: sourceDir.appendingPathComponent(Project.metaFile))
     }
 
+    /// Load from a game folder (its Sorgente/ holds the settings).
     static func load(_ folder: URL) -> Project? {
-        guard let d = try? Data(contentsOf: folder.appendingPathComponent(metaFile)) else { return nil }
+        guard let d = try? Data(contentsOf: folder.appendingPathComponent("Sorgente").appendingPathComponent(metaFile)) else { return nil }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         return try? dec.decode(Project.self, from: d)
