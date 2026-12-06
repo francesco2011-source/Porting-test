@@ -276,7 +276,8 @@ def cmd_run(args):
             with open(os.path.join(LOGDIR, "test", prev[-1]["time"], "errors.json")) as f: old = {e["key"] for e in json.load(f)}
             new = {e["key"] for e in errs}
             result["fixed"], result["new"] = len(old - new), len(new - old)
-            note = "Rispetto al test precedente: %d problemi risolti, %d nuovi." % (result["fixed"], result["new"])
+            note = "Rispetto al test precedente: %d %s, %d %s." % (result["fixed"], "risolto" if result["fixed"] == 1 else "risolti",
+                                                                   result["new"], "nuovo" if result["new"] == 1 else "nuovi")
         except OSError:
             pass
     write_json(os.path.join(run_dir, "result.json"), result)

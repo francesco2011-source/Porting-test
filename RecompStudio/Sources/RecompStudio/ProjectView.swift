@@ -50,7 +50,7 @@ struct ProjectView: View {
                     StatusBadge(ok: true, text: project.target.label)
                     if let a = st.analysis { StatusBadge(ok: a.score >= 55, text: "\(a.verdict) · \(a.score)/100", bad: a.score < 35) }
                     StatusBadge(ok: project.isBuilt, text: project.isBuilt ? "App pronta" : "Da compilare")
-                    if st.currentErrors != nil { StatusBadge(ok: errs == 0, text: errs == 0 ? "Nessun errore" : "\(errs) problemi", bad: errs > 0) }
+                    if st.currentErrors != nil { StatusBadge(ok: errs == 0, text: errs == 0 ? "Nessun errore" : errs == 1 ? "1 problema" : "\(errs) problemi", bad: errs > 0) }
                 }
             }
             Spacer()
@@ -107,8 +107,9 @@ struct PipelineBar: View {
                             Text(s.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
+                    .fixedSize()
                     .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(tab == s.tab ? Color.accentColor.opacity(0.12) : .clear))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 if i < steps.count - 1 {
@@ -311,15 +312,19 @@ struct ClaudeTab: View {
                         StepLine(n: 3, text: "Incolla la richiesta e invia.")
                         StepLine(n: 4, text: "Quando Claude ha finito, torna qui: Compila e Prova.")
                         HStack {
-                            Button { copy() } label: { Label(copied ? "Copiata" : "Copia la richiesta", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                            Text("«\(Self.request)»").font(.callout.italic()).textSelection(.enabled)
+                            Spacer()
+                            Button { copy() } label: { Label(copied ? "Copiata" : "Copia", systemImage: copied ? "checkmark" : "doc.on.doc") }
                                 .buttonStyle(.borderedProminent)
+                        }
+                        .padding(8).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        HStack {
                             Button { openClaude() } label: { Label("Apri Claude", systemImage: "sparkles") }
                             Button { NSWorkspace.shared.activateFileViewerSelecting([project.folder]) } label: { Label("Mostra cartella", systemImage: "folder") }
-                        }.padding(.top, 4)
-                        Text("«\(Self.request)»").font(.callout.italic()).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
                     }
                     Card(title: "Cartella del gioco", symbol: "folder") { FolderTree(project: project) }
-                        .frame(width: 330)
+                        .frame(width: 320)
                 }
                 if !task.isEmpty {
                     Card(title: "Cosa chiederà a Claude (Claude/ATTIVITA.md)", symbol: "checklist") {

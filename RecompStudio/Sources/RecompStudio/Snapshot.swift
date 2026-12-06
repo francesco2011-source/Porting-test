@@ -19,8 +19,14 @@ enum Snapshot {
                 await tools.check()
                 show(s, store: store, runner: runner)
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
-                guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else { continue }
+                guard let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.contentView != nil }) else { continue }
+                if let vis = NSScreen.main?.visibleFrame {
+                    let size = NSSize(width: min(1100, vis.width - 20), height: min(760, vis.height - 20))
+                    w.setFrame(NSRect(x: vis.midX - size.width / 2, y: vis.midY - size.height / 2, width: size.width, height: size.height), display: true)
+                }
+                NSApp.activate(ignoringOtherApps: true)
                 w.makeKeyAndOrderFront(nil)
+                try? await Task.sleep(nanoseconds: 700_000_000)
                 let f = w.frame, h = NSScreen.screens.first?.frame.height ?? f.maxY
                 let ready = URL(fileURLWithPath: dir).appendingPathComponent("\(s).ready")
                 try? "\(Int(f.minX)) \(Int(h - f.maxY)) \(Int(f.width)) \(Int(f.height))\n".write(to: ready, atomically: true, encoding: .utf8)

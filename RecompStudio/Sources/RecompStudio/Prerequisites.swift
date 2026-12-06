@@ -54,7 +54,8 @@ enum Requirements {
             Requirement(id: "framework", title: "Recomp-Framework", detail: "Il traduttore e il runtime, in \(fw.path).", need: .always,
                         check: {
                             guard Paths.frameworkReady else { return (false, "da scaricare") }
-                            return (true, Runner.capture("git -C \(sh(fw)) log -1 --format='%h · %cr'").output)
+                            let r = Runner.capture("git -C \(sh(fw)) log -1 --format='%h · %cr'")
+                            return (true, r.status == 0 ? "aggiornato a " + r.output : "pronto")
                         },
                         install: "mkdir -p \(sh(Paths.workspace)) && git clone https://github.com/NightSightProductions/Recomp-Framework.git \(sh(fw))"),
             Requirement(id: "venv", title: "Ambiente Python", detail: "capstone 5.0.6 e lief 0.16.6.", need: .always,

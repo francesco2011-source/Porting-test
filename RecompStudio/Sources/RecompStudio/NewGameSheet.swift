@@ -41,7 +41,7 @@ struct NewGameSheet: View {
             Divider()
             footer.padding(16)
         }
-        .frame(width: 700, height: 680)
+        .frame(width: 700, height: 600)
     }
 
     @ViewBuilder private var footer: some View {
