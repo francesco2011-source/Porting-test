@@ -388,7 +388,7 @@ setupapi imm32 dbghelp psapi iphlpapi crypt32 bcrypt secur32 winhttp wininet win
 xinput1_4 xinput9_1_0 dsound d3d9 d3d11 d3d12 dxgi d3dcompiler_47 d3dcompiler_43 opengl32 glu32 vulkan-1 xaudio2_9
 xaudio2_8 x3daudio1_7 mfplat mfreadwrite mf propsys dwmapi uxtheme powrprof normaliz userenv wtsapi32 avrt mmdevapi
 ucrtbase vcruntime140 vcruntime140_1 msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids concrt140 vcomp140 msvcrt pdh netapi32 winspool
-dwrite d2d1 windowscodecs shcore cfgmgr32 ncrypt dnsapi wldap32 mswsock xinput9_1_0 mscoree ntdll""".split())
+dwrite d2d1 windowscodecs shcore cfgmgr32 ncrypt dnsapi wldap32 mswsock wsock32 xinput9_1_0 mscoree ntdll""".split())
 
 def is_system(dll):
     d = dll.lower().rsplit(".", 1)[0]

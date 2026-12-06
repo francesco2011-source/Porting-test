@@ -128,14 +128,15 @@ def makefile(p, fw):
              "NATIVE      = native.txt",
              "PATCHES     = patches.txt"]
         if p.get("openGL"): L.append("APP_FLAGS   = --no-vulkan")
-        L.append("include $(FW)/recomp.mk")
         mods = p.get("modules") or []
+        if mods:   # before the include: recomp.mk's link rule lists EXTRA_LIBS_FORCE as prerequisites when it is read
+            L.append("EXTRA_LIBS_FORCE = " + " ".join("build/lib%s.a" % m["name"] for m in mods))
+        L.append("include $(FW)/recomp.mk")
         if mods:
             L += ["", "# The game's own DLLs, translated as modules (./rs build runs gen-<name> for each)"]
             for m in mods:
                 L.append("$(eval $(call MODULE_RULES,%s,%s,%s,--rebase %s%s,%s))" % (
                     m["name"], m["file"], m["dir"], m["rebase"], " " + m["opts"] if m.get("opts") else "", m.get("cflags", "")))
-                L.append("EXTRA_LIBS_FORCE += $(BUILD)/lib%s.a" % m["name"])
             L.append("MODULES = %s" % " ".join(m["name"] for m in mods))
             L.append("gen-modules: $(addprefix gen-,$(MODULES))")
             L.append(".PHONY: gen-modules")
