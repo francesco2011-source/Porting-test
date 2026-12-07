@@ -95,3 +95,23 @@ jobs:
           EOF
           gh release create "v$RS_VERSION" build/RecompStudio.dmg --target "$GITHUB_SHA" \
             --title "Recomp Studio $RS_VERSION" --notes-file notes.md --latest
+
+  install-scripts:
+    # Every step of «Installa tutto», run as the app runs it (the Mac's password is not asked: sudo -n on the runner)
+    runs-on: macos-15
+    env:
+      RS_NONINTERACTIVE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install steps
+        run: |
+          export RS_WORKSPACE=$RUNNER_TEMP/ws
+          mkdir -p $RS_WORKSPACE/tools && cp engine/*.py $RS_WORKSPACE/tools/ && cp -R scripts/install $RS_WORKSPACE/tools/
+          fail=""
+          for s in clt brew framework python venv kktools vulkansdk rosetta extractors openssl; do
+            echo "::group::$s"
+            /bin/zsh $RS_WORKSPACE/tools/install/$s.sh || fail="$fail $s"
+            echo "::endgroup::"
+          done
+          echo "non riusciti:${fail:- nessuno}"
+          [ -z "$fail" ]

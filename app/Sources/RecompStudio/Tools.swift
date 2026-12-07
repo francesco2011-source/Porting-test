@@ -41,14 +41,41 @@ final class ToolsModel: ObservableObject {
         checking = false
     }
 
+    /// What each step needs first: a step whose prerequisite failed is skipped, the others still run.
+    static let deps: [String: [String]] = [
+        "brew": ["clt"], "framework": ["clt"], "venv": ["python"],
+        "kktools": ["brew"], "extractors": ["brew"], "openssl": ["brew"],
+    ]
+
+    /// The last installation's full output, for the user to send to Claude when something does not install.
+    static var logURL: URL { Paths.workspace.appendingPathComponent("Log/installazione.log") }
+
     func install(_ runner: Runner, vulkan: Bool, only: Requirement? = nil) async {
         let list = only.map { [$0] } ?? missing(vulkan: vulkan)
-        let steps = list.compactMap { r in r.install.map { Runner.Step(title: r.title, command: $0) } }
+        let ids = Set(list.map(\.id))
+        let steps = list.compactMap { r in
+            r.install.map { Runner.Step(title: r.title, command: $0, id: r.id, deps: (Self.deps[r.id] ?? []).filter { ids.contains($0) }) }
+        }
         guard !steps.isEmpty else { return }
         installing = true
-        await runner.runSteps(steps)
+        let first = runner.lines.count
+        let failed = await runner.runSteps(steps, keepGoing: true)
         installing = false
         await check()
+        writeLog(runner.lines.dropFirst(first).map(\.text), failed: failed)
+    }
+
+    private func writeLog(_ lines: [String], failed: [String]) {
+        let sys = Runner.capture("sw_vers -productVersion; sysctl -n machdep.cpu.brand_string; sysctl -n hw.model").output
+        let app = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        var t = ["# Recomp Studio \(app) · installazione del \(Date().formatted(date: .abbreviated, time: .shortened))",
+                 "Mac: " + sys.replacingOccurrences(of: "\n", with: " · "),
+                 "Non riusciti: " + (failed.isEmpty ? "nessuno" : failed.joined(separator: ", ")),
+                 "", "## Stato dopo l'installazione"]
+        for r in reqs { if let v = results[r.id] { t.append("- \(v.ok ? "ok" : "MANCA") \(r.title): \(v.info)") } }
+        t += ["", "## Output", ""] + lines
+        try? FileManager.default.createDirectory(at: Self.logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? t.joined(separator: "\n").write(to: Self.logURL, atomically: true, encoding: .utf8)
     }
 }
 

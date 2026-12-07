@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// What the framework needs on this Mac, installed from here (no Terminal).
 struct SetupView: View {
@@ -30,7 +31,7 @@ struct SetupView: View {
                     HStack {
                         Button("Ricontrolla") { Task { await tools.check() } }.controlSize(.small).disabled(tools.checking || runner.isRunning)
                         Button("Aggiorna il framework") {
-                            Task { await runner.run("git -C \(sh(Paths.framework)) pull --ff-only", title: "Aggiornamento del framework") }
+                            Task { await runner.run(Engine.installCommand("framework"), title: "Aggiornamento del framework") }
                         }.controlSize(.small).disabled(!Paths.frameworkReady || runner.isRunning)
                         Spacer()
                         Text(Paths.workspace.path).font(.caption).foregroundStyle(.secondary)
@@ -51,6 +52,23 @@ struct SetupView: View {
             }
             .padding(24)
             .frame(maxWidth: 860, alignment: .leading)
+        }
+    }
+
+    /// After an installation where something is still missing: the output, and the log to send to Claude.
+    @ViewBuilder private var installLog: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Qualcosa non si è installato. Copia il log e incollalo a Claude: dice esattamente cosa è andato storto.",
+                  systemImage: "exclamationmark.bubble").font(.callout).foregroundStyle(.orange)
+            HStack {
+                Button("Copia il log per Claude") {
+                    let t = (try? String(contentsOf: ToolsModel.logURL, encoding: .utf8)) ?? ""
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(t, forType: .string)
+                }.controlSize(.small)
+                Button("Mostra nel Finder") { NSWorkspace.shared.activateFileViewerSelecting([ToolsModel.logURL]) }.controlSize(.small)
+            }
+            LogDisclosure()
         }
     }
 
@@ -75,6 +93,7 @@ struct SetupView: View {
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(runner.isRunning || unsupported)
             }
+            if Paths.exists(ToolsModel.logURL.path) { installLog }
         }
     }
 }

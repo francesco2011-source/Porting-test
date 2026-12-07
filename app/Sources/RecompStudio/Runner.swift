@@ -85,27 +85,45 @@ final class Runner: ObservableObject {
         return await launch(command, dir: dir, env: env)
     }
 
-    /// Run several commands in order; stops at the first failure.
-    struct Step { let title: String; let command: String; var dir: URL? = nil; var env: [String: String] = [:] }
+    /// Run several commands in order; stops at the first failure, or with `keepGoing` runs all of them, skipping only
+    /// a step whose `deps` (ids of earlier steps) failed. Returns the ids of the steps that failed or were skipped.
+    struct Step {
+        let title: String; let command: String; var dir: URL? = nil; var env: [String: String] = [:]
+        var id = ""; var deps: [String] = []
+    }
     @discardableResult
-    func runSteps(_ steps: [Step], onStep: ((Int, Int32?) -> Void)? = nil) async -> Bool {
-        guard !isRunning else { append("Un altro comando è già in esecuzione.", .err); return false }
+    func runSteps(_ steps: [Step], keepGoing: Bool = false, onStep: ((Int, Int32?) -> Void)? = nil) async -> [String] {
+        guard !isRunning else { append("Un altro comando è già in esecuzione.", .err); return steps.map(\.id) }
         isRunning = true
         cancelled = false
         defer { isRunning = false; title = "" }
         startedAt = Date()
         defer { startedAt = nil }
+        var failed: [String] = []
         for (i, s) in steps.enumerated() {
             title = s.title
             stage = s.title
             progress = Double(i) / Double(max(steps.count, 1))
+            if cancelled { failed.append(s.id); continue }
+            if let d = s.deps.first(where: { failed.contains($0) }), let dt = steps.first(where: { $0.id == d })?.title {
+                append("⏭ \(s.title): saltato, serve prima «\(dt)»", .err)
+                failed.append(s.id); continue
+            }
             onStep?(i, nil)
             append("▶︎ \(s.title)", .ok)
             let status = await launch(s.command, dir: s.dir, env: s.env)
             onStep?(i, status)
-            if status != 0 || cancelled { return false }
+            if status != 0 {
+                failed.append(s.id)
+                append("✗ \(s.title): non riuscito (codice \(status))", .err)
+                if !keepGoing { return failed }
+            }
         }
-        return true
+        if keepGoing && steps.count > 1 {
+            let bad = steps.filter { failed.contains($0.id) }.map(\.title)
+            append(bad.isEmpty ? "✓ Installazione completata" : "Installazione: non riusciti \(bad.joined(separator: ", "))", bad.isEmpty ? .ok : .err)
+        }
+        return failed
     }
 
     private func launch(_ command: String, dir: URL?, env: [String: String]) async -> Int32 {
