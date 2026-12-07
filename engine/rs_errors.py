@@ -30,8 +30,8 @@ def parse_build(text):
             path, ln, col, kind, msg = m.groups()
             p = path if os.path.isabs(path) else os.path.join(PROJ, path)
             gen = "/gen" in p or p.startswith("gen/")
-            hint = ("Errore nel codice C generato dal traduttore: di solito un'istruzione tradotta male. Va corretto in tools/recomp64.py "
-                    "del framework, oppure sostituendo l'istruzione con patches.txt." if gen else
+            hint = ("Errore nel codice C generato dal traduttore: di solito un'istruzione tradotta male. Si aggira nel gioco, "
+                    "sostituendo l'istruzione con patches.txt o la funzione con native.txt + fix.c (il framework resta l'originale)." if gen else
                     "Errore di compilazione: correggi il file indicato.")
             if "undeclared identifier" in msg and "I_" in msg: hint = "Funzione del runtime non dichiarata."
             errs.append(E("error", "compilazione", msg, where="%s:%s:%s" % (os.path.relpath(p, PROJ) if p.startswith(PROJ) else p, ln, col),
@@ -121,7 +121,7 @@ def parse_run(text):
             dll, _, fn = name.partition("!")
             errs.append(E("warning", "funzione mancante", name,
                           hint="Il gioco ha chiamato una funzione %s che il runtime non implementa (ha ricevuto 0). Va scritta come "
-                               "void I_%s(CPU *c) nel runtime del framework." % (dll or "di sistema", rs_analyze.cname(name)),
+                               "void I_%s(CPU *c) in Sorgente/fix.c (il framework resta l'originale)." % (dll or "di sistema", rs_analyze.cname(name)),
                           key="unimpl|" + name)); continue
         m = re.search(r"\[rt\] unsupported instruction at (0x[0-9a-f]+): (.+?) \(function (0x[0-9a-f]+)\)", l)
         if m:

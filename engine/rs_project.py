@@ -124,7 +124,7 @@ def makefile(p, fw):
              "APP_NAME    = %s" % p["appName"],
              "APP_DISPLAY = %s" % p["name"],
              "BUNDLE_ID   = %s" % p["bundleID"],
-             "GAME_SRC    = game.c" + (" compat.c" if p.get("_compat") else ""),
+             "GAME_SRC    = game.c fix.c" + (" compat.c" if p.get("_compat") else ""),
              "NATIVE      = native.txt",
              "PATCHES     = patches.txt"]
         if p.get("openGL"): L.append("APP_FLAGS   = --no-vulkan")
@@ -252,7 +252,9 @@ def write_compat(p, src, fw):
     if p["target"] != "win64": return False
     import rs_compat
     bins = [p["sourcePath"]] + [os.path.join(os.path.dirname(p["sourcePath"]), m["dll"]) for m in p.get("modules") or []]
-    try: code, left = rs_compat.generate([b for b in bins if os.path.exists(b)], fw)
+    try:
+        impl = rs_compat.implemented(fw) | defined_in(os.path.join(src, "fix.c"))   # what Claude wrote wins
+        code, left = rs_compat.generate([b for b in bins if os.path.exists(b)], fw, impl)
     except Exception as e:
         code, left = "", []
         print("compat.c non generato: %s" % e)
@@ -267,9 +269,29 @@ def write_compat(p, src, fw):
     return True
 
 
+FIX_C = """// fix.c: the game's own fixes, written by Claude Code (never rewritten by Recomp Studio).
+// Recomp-Framework stays identical to the original: a Windows function the runtime lacks is implemented here as
+//   void I_<dll>_dll_<Name>(CPU *c) { ... RET(value); }
+// (arguments A0..A3 = rcx, rdx, r8, r9, AN(n) for n >= 4, floats AF(n)/AD(n); guest pointers are host pointers, PTR(a)).
+// A function defined here replaces the runtime's "unimplemented" stub and the one compat.c would generate.
+#include <stdint.h>
+#include <string.h>
+#include "rt.h"
+"""
+
+
+def defined_in(path):
+    """Import implementations (I_...) defined in a C file."""
+    if not os.path.exists(path): return set()
+    return set(re.findall(r"^\s*void\s+(I_\w+)\s*\(\s*CPU\b", open(path, errors="replace").read(), re.M))
+
+
 def regen(src, fw):
     """Rewrite the Makefile, compat.c and the managed block from the settings; returns a message or None."""
     with open(os.path.join(src, META)) as f: p = json.load(f)
+    fix = os.path.join(src, "fix.c")
+    if p["target"] == "win64" and not os.path.exists(fix):
+        with open(fix, "w") as f: f.write(FIX_C)
     p["_compat"] = write_compat(p, src, fw)
     mk, text = os.path.join(src, "Makefile"), makefile(p, fw)
     if not os.path.exists(mk) or open(mk).read() != text:

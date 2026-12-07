@@ -468,7 +468,7 @@ def package(p=None):
 
 Lavora a cicli:
 1. Scegli il problema più grave in `Errori/ERRORI.md` (prima i bloccanti, poi gli errori).
-2. Trova la causa: nel runtime o nel traduttore (`Framework/`), oppure nei file del gioco (`Sorgente/`).
+2. Trova la causa (leggi il codice di `Framework/`, ma non modificarlo) e correggi nei file del gioco (`Sorgente/`).
 3. Correggi con una modifica mirata.
 4. Esegui `cd Sorgente && ./rs test` e controlla l'esito e `./rs history`.
 5. Annota in `Claude/NOTE.md` cosa hai fatto e cosa hai visto.
@@ -494,7 +494,7 @@ on macOS. **Talk to the user in Italian.** Start by reading `Claude/ATTIVITA.md`
 |---|---|
 | `{p['appName']}.app` | the built game |
 | `Sorgente/` | the project: `Makefile`, `{'game.c' if win else 'game32.c'}`, {'`native.txt`, `patches.txt`' if win else '`hle.txt`'}, `gen/` (generated C, never edit by hand), `build/` |
-| `Framework/` | Recomp-Framework (link to `{fw}`, a git checkout on branch `recompstudio`: upstream plus Recomp Studio's small hooks): translator and runtime. Its `README.md` documents every option and diagnostic switch |
+| `Framework/` | Recomp-Framework (link to `{fw}`): translator and runtime, **identical to the original on GitHub, read only**. Its `README.md` documents every option and diagnostic switch |
 | `Errori/` | readable errors of the last build and test |
 | `Log/` | `build.log`, `test/<time>/run.log` (+ `frame.ppm` / `shot_300.png` when the game drew 300 frames) |
 | `Report/` | feasibility analysis |
@@ -509,15 +509,17 @@ The user's game copy is `{p['gameFolder']}`: **read only**, never modify it or c
 - Never run `make clean` (it deletes the Vulkan driver, which takes up to an hour to build). `./rs build --clean` keeps it.
 
 ## Where fixes go
-{"- **Missing Windows function** (`[rt] unimplemented import dll!Name`): implement `void I_<dll>_dll_<Name>(CPU *c)` in `Framework/runtime/` (the file for that area: files.c, kernel32.c, user32.c, window.c, system.c …). Arguments `A0..A3` (rcx, rdx, r8, r9), `AN(n)` for n ≥ 4, floats `AF(n)`/`AD(n)`; return with `RET(v)`; guest pointers are host pointers (`PTR(a)`). Follow the neighbouring implementations and the Win32 documentation." if win else "- **Missing system function** (`[rt] unimplemented import _name`): implement `void I_<cname>(CPU *c)` in `Framework/mac32/runtime/` (libc2.c, cf.c, shims.c …). Arguments `ARG(i)`, return with `RET(v)`."}
-{"- **C runtime of MinGW builds, imports by ordinal, imported variables**: `Sorgente/compat.c` is generated from the game's imports by `rs_compat.py` (in the workspace's `tools/`) at every build: never edit it; its last line lists what is still missing. A general fix belongs in `rs_compat.py` or in the runtime." + chr(10) if win else ""}{"- **Game-specific**: `Sorgente/game.c` (the settings block between the Recomp Studio markers is rewritten by the app: put code after it), `native.txt` (`address name`: replace a guest function with a native one), `patches.txt` (`address code`: replace one instruction with C, registers as `C.<reg>`). Editing them re-translates automatically." if win else "- **Engine hooks**: `Sorgente/game32.c` (`game32_start`, `game32_frame`, input; call engine symbols with `guest_func(\"_Sym\")` and `guest_call`). Engine functions that talked to the old OS: list them in `hle.txt` (`address name`) and define `H_<name>(CPU *c)`. Likely entry points are in `Report/fattibilita.md`; `nm -arch i386 Sorgente/orig.bin` lists all symbols."}
-- **Translator** (`unsupported instruction`, `call to untranslated code`, a compile error inside `gen/`): `Framework/{'tools/recomp64.py' if win else 'mac32/tools/recomp32.py'}`; then `./rs build --clean`.
+**Recomp-Framework (`Framework/`) is never modified**: it must stay identical to the original on GitHub. Read it to
+understand a problem; every fix goes in this game's `Sorgente/`.
+{"- **Missing Windows function** (`[rt] unimplemented import dll!Name`): implement `void I_<dll>_dll_<Name>(CPU *c)` in `Sorgente/fix.c` (yours: Recomp Studio never rewrites it). Arguments `A0..A3` (rcx, rdx, r8, r9), `AN(n)` for n ≥ 4, floats `AF(n)`/`AD(n)`; return with `RET(v)`; guest pointers are host pointers (`PTR(a)`). Copy the style of the neighbouring implementations in `Framework/runtime/` and follow the Win32 documentation. Only functions the runtime does not have: defining one it has is a duplicate symbol." if win else "- **Missing system function** (`[rt] unimplemented import _name`): the 32-bit Mac runtime is in `Framework/mac32/runtime/` (read only): implement it in `Sorgente/game32.c` as an HLE hook (`hle.txt`)."}
+{"- **C runtime of MinGW builds, imports by ordinal**: `Sorgente/compat.c` is generated from the game's imports at every build: never edit it; its last line lists what is still missing. A function you write in `fix.c` replaces the generated one." + chr(10) + "- **Imported variables** (`msvcrt.dll!_fmode (variabile importata)` in compat.c's last line, data-only DLLs): the framework does not bind them. Define the variable in `fix.c` and, in `patches.txt`, replace the instruction that loads its import slot (`mov reg, [rip+…]` on the `__imp_` address) with `C.<reg> = (uint64_t)&your_variable;`." + chr(10) if win else ""}{"- **Game-specific**: `Sorgente/game.c` (the settings block between the Recomp Studio markers is rewritten by the app: put code after it), `native.txt` (`address name`: replace a guest function with a native one, defined in `fix.c`), `patches.txt` (`address code`: replace one instruction with C, registers as `C.<reg>`). Editing them re-translates automatically." if win else "- **Engine hooks**: `Sorgente/game32.c` (`game32_start`, `game32_frame`, input; call engine symbols with `guest_func(\"_Sym\")` and `guest_call`). Engine functions that talked to the old OS: list them in `hle.txt` (`address name`) and define `H_<name>(CPU *c)`. Likely entry points are in `Report/fattibilita.md`; `nm -arch i386 Sorgente/orig.bin` lists all symbols."}
+- **Translator** (`unsupported instruction`, `call to untranslated code`, a compile error inside `gen/`): work around it in the game: `patches.txt` for one instruction, `native.txt` + `fix.c` for a whole function. When only a change to the framework can fix it, do not make it: describe it in `Claude/PROPOSTE_FRAMEWORK.md` (problem, evidence from the logs, the change you would make) and tell the user.
 - **Crash** (`[rt] signal …`): `native pc in …` = bug in the runtime; otherwise in translated code at the guest function shown; the stack lists guest return addresses. `RT_WATCHDOG=10` for hangs; probes and watchpoints in the framework README ("Diagnostics").
 - **Performance** (once it runs): framework README, "Profile-guided optimization", `-DRT_RELAX_FP`, native replacements of hot functions.
 
 ## Rules
 - One focused change at a time, then `./rs test`. A green build is not enough: check the test outcome.
-- Framework changes must stay general (any game): commit them in `Framework/` on a branch `recompstudio/{p['appName']}`. Commit the game's changes in this folder's git repository. Never force-push or rewrite history.
+- Never modify `Framework/` (not even on a branch): proposals go in `Claude/PROPOSTE_FRAMEWORK.md`. Commit the game's changes in this folder's git repository. Never force-push or rewrite history.
 - Never touch the user's game files, never disable checks to hide errors.
 - Update `Claude/NOTE.md` at every cycle.
 """)
@@ -529,7 +531,8 @@ The user's game copy is `{p['gameFolder']}`: **read only**, never modify it or c
 - **Report/fattibilita.md** — quanto è difficile questo porting e perché.
 - **Log/** — i log completi di build e prove.
 - **Claude/** — attività, note e storico per Claude Code.
-- **Sorgente/** e **Framework/** — il codice: lo modifica Claude Code.
+- **Sorgente/** — il codice del port: lo modifica Claude Code (le sue correzioni sono in `fix.c`, `patches.txt`, `native.txt`).
+- **Framework/** — Recomp-Framework, identico all'originale: non viene mai modificato.
 
 ## Sistemare i bug con Claude Code
 1. Apri Claude Code (app desktop) e scegli questa cartella come cartella di lavoro.
@@ -538,12 +541,15 @@ The user's game copy is `{p['gameFolder']}`: **read only**, never modify it or c
 """)
 
     settings = os.path.join(ROOT, ".claude", "settings.json")
+    absp = lambda d: "//" + os.path.realpath(d).lstrip("/")   # Claude Code permission rules: //path is an absolute path
     write_json(settings, {"permissions": {
         "additionalDirectories": [fw],
         "allow": ["Bash(./rs:*)", "Bash(cd Sorgente && ./rs:*)", "Bash(make gen:*)", "Bash(make app:*)", "Bash(make -j*)",
                   "Bash(nm:*)", "Bash(otool:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)",
-                  "Bash(git commit:*)", "Read(%s/**)" % fw, "Edit(%s/**)" % fw],
-        "deny": ["Bash(make clean:*)", "Edit(%s/**)" % p["gameFolder"], "Bash(git push --force:*)"]}})
+                  "Bash(git commit:*)", "Read(%s/**)" % absp(fw)],
+        # Recomp-Framework stays identical to the original: Claude reads it but never edits it
+        "deny": ["Bash(make clean:*)", "Edit(%s/**)" % absp(p["gameFolder"]), "Edit(%s/**)" % absp(fw), "Write(%s/**)" % absp(fw),
+                 "Edit(Framework/**)", "Write(Framework/**)", "Bash(git push --force:*)"]}})
     return 0
 
 def cmd_package(args): return package()

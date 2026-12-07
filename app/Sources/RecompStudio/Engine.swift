@@ -7,7 +7,7 @@ enum Engine {
     static var rsScript: URL { toolsDir.appendingPathComponent("rs.py") }
 
     /// What the app carries in Contents/Resources: tools/ (the engine and install/), python/ (a ready Python with
-    /// capstone and lief) and Recomp-Framework.bundle (the framework with Recomp Studio's patches, as a git bundle).
+    /// capstone and lief) and Recomp-Framework.bundle (the original framework, unmodified, as a git bundle).
     /// Run with `swift run`, the engine and the install scripts come from the repository (engine/, scripts/install/).
     static var resources: URL? { Bundle.main.resourceURL }
     static var repo: URL {
@@ -43,11 +43,9 @@ enum Engine {
             }
         }
         if let e = bundledEngine { copy(e, toolsDir) { $0.hasSuffix(".py") } }
-        // install scripts (install/*.sh), run by the Configurazione page, and the framework patches they apply
-        if let i = bundledInstall {
-            copy(i, toolsDir.appendingPathComponent("install")) { $0.hasSuffix(".sh") }
-            copy(i.appendingPathComponent("fwpatches"), toolsDir.appendingPathComponent("install/fwpatches")) { $0.hasSuffix(".patch") }
-        }
+        // install scripts (install/*.sh), run by the Configurazione page; patches of older versions are removed
+        if let i = bundledInstall { copy(i, toolsDir.appendingPathComponent("install")) { $0.hasSuffix(".sh") } }
+        try? fm.removeItem(at: toolsDir.appendingPathComponent("install/fwpatches"))
     }
 
     /// The command that runs one of the install scripts (install/<name>.sh).

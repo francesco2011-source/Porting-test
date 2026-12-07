@@ -10,22 +10,25 @@
   `rs_errors.py` (log → errori leggibili), `rs_project.py` e `rs_compat.py` (cartella del gioco, Makefile, DLL
   tradotte, `compat.c`).
 - **Dentro l'app** (`Contents/Resources`): `tools/` (motore e `install/`), `python/` (Python 3.13 di
-  python-build-standalone con capstone e lief), `Recomp-Framework.bundle` (il framework con le patch, come bundle git).
+  python-build-standalone con capstone e lief), `Recomp-Framework.bundle` (il framework originale, come bundle git).
   Alla prima configurazione Python viene copiato in `~/RecompStudio/python` e il framework clonato in
   `~/RecompStudio/Recomp-Framework`: percorsi fissi, che usano anche i progetti e Claude Code.
 
-## Cosa aggiunge al framework
+## Il framework resta l'originale
 
-- **DLL del gioco** tradotte insieme all'exe (`MODULE_RULES`), con indirizzi calcolati da sé; le DLL di soli dati
-  (es. `icudt78.dll` di ICU) vengono incorporate nell'app invece che tradotte.
-- **`Sorgente/compat.c`**, generato a ogni build dagli import del gioco: il C runtime `msvcrt.dll` dei giochi compilati
-  con MinGW (inoltrato all'UCRT del runtime, con `printf`/`scanf`, `FILE*`, `__getmainargs`), gli import per ordinale
-  (`ws2_32`, `oleaut32`, `dsound`…), le variabili importate e `SDL_RENDER_DRIVER=opengl` per i giochi SDL.
-- **Piccole patch al framework** (`scripts/install/fwpatches/`), applicate in un branch locale `recompstudio` e saltate
-  se il framework cambia: l'aggancio per le variabili importate, le variabili `SDL_*` passate al gioco, e le `call`
-  dirette dentro un'altra funzione trattate come punti d'ingresso, le DLL senza `.pdata`, e il nome e il messaggio
-  delle eccezioni C++ nel log. L'aggiornamento non tocca mai il lavoro di Claude
-  Code nel framework.
+Recomp Studio non modifica Recomp-Framework: lo installa e lo aggiorna esattamente com'è su GitHub (la Configurazione
+avvisa se trova modifiche locali, e le versioni precedenti che applicavano patch vengono riportate all'originale).
+Tutto ciò che serve a un gioco sta nella sua cartella `Sorgente/`:
+
+- **DLL del gioco** tradotte insieme all'exe (`MODULE_RULES` del framework), con indirizzi calcolati da sé.
+- **`compat.c`**, generato a ogni build dagli import del gioco: il C runtime `msvcrt.dll` dei giochi compilati con
+  MinGW (inoltrato all'UCRT del runtime, con `printf`/`scanf`, `FILE*`, `__getmainargs`) e gli import per ordinale
+  (`ws2_32`, `oleaut32`, `dsound`…). Le variabili importate e le DLL di soli dati (il framework non ha un aggancio per
+  loro) sono elencate in fondo come mancanti, con la ricetta per Claude.
+- **`fix.c`**, di Claude Code: le funzioni Windows che il runtime non ha. Recomp Studio non lo riscrive mai, e una
+  funzione definita lì prende il posto di quella di `compat.c`.
+- **`patches.txt` e `native.txt`** (del framework) per aggirare nel gioco un limite del traduttore.
+- Quando solo una modifica al framework può risolvere, Claude la descrive in `Claude/PROPOSTE_FRAMEWORK.md` e chiede.
 
 ## Esperimenti con giochi open source
 
@@ -35,12 +38,12 @@ prova di 40 secondi → errori → pacchetto per Claude. Ogni esperimento ha cor
 
 | Gioco | Cosa è emerso |
 |---|---|
-| Woof (Doom) | build in 5 min e avvio fino a `W_Init`; poi una `call` dentro un'altra funzione → patch 0002. SDL statico non è più scambiato per Vulkan |
+| Woof (Doom) | build in 5 min e avvio fino a `W_Init`; poi una `call` dentro un'altra funzione non tradotta. SDL statico non è più scambiato per Vulkan |
 | vkQuake, Yamagi Quake II | DLL MinGW che usano `msvcrt.dll` → `compat.c`; falso «Unreal Engine» nel report; exe ARM64 riconosciuti |
 | GZDoom | DLL del gioco tradotte ma non collegate → corretto il Makefile generato; build in 10 min, crash all'avvio → crash report automatico |
 | SuperTuxKart | 21 DLL tradotte; la build supera il limite di 200 min del test → la build interrotta ora è segnalata come tale |
 | OpenTTD | build in 8 min, si avvia; l'eccezione C++ non gestita ora è spiegata in ERRORI.md |
-| OpenMW | installer NSIS aperto in automatico; 24 DLL tradotte; `icudt78.dll` senza codice → incorporata; build in 32 min, non disegna → campionamento automatico del processo |
+| OpenMW | installer NSIS aperto in automatico; 24 DLL tradotte; `icudt78.dll` senza codice → segnalata; build in 32 min, non disegna → campionamento automatico del processo |
 | Rigs of Rods (al posto di BeamNG) | installer Inno Setup troppo recente per innoextract → messaggio chiaro |
 
 ## Limiti

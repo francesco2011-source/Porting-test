@@ -17,9 +17,10 @@ ottimizzare il gioco.
    **Apri comunque**.
 4. Nella pagina **Configurazione** premi **Installa tutto**.
 
-**Già dentro l'app:** il motore di Recomp Studio, Python 3.13 con capstone e lief, e il Recomp-Framework con le patch
-di Recomp Studio. La prima configurazione non scarica né Python né il framework; il framework si aggiorna da solo
-quando c'è rete, senza mai toccare le modifiche fatte da Claude Code.
+**Già dentro l'app:** il motore di Recomp Studio, Python 3.13 con capstone e lief, e il Recomp-Framework
+**originale, senza nessuna modifica**: Recomp Studio è solo un'interfaccia. La prima configurazione non scarica né
+Python né il framework; il framework si aggiorna da GitHub quando c'è rete e resta sempre identico all'originale.
+Anche Claude Code lo legge ma non lo modifica: le correzioni di ogni gioco stanno nella sua cartella `Sorgente/`.
 
 **Cosa installa macOS a parte:** gli strumenti per sviluppatori di Apple (compilatore, `make`, `git`), con la sua
 finestra, aperta dall'app. Solo per i giochi Vulkan servono anche Homebrew e il Vulkan SDK; 7-Zip/innoextract (per gli
@@ -55,12 +56,13 @@ A sinistra: **Configurazione** e i tuoi giochi. A destra la pagina del gioco, co
 <Gioco>.app        il gioco, pronto da aprire
 CLAUDE.md          istruzioni per Claude Code (stato, problemi principali, dove correggere, regole)
 LEGGIMI.md         cosa c'è nella cartella
-Claude/            ATTIVITA.md (obiettivo), NOTE.md (diario di Claude), STORICO.md (tutte le prove)
+Claude/            ATTIVITA.md (obiettivo), NOTE.md (diario di Claude), STORICO.md (tutte le prove),
+                   PROPOSTE_FRAMEWORK.md (modifiche al framework che Claude propone, mai applicate da sole)
 Errori/            ERRORI.md (problemi spiegati), build.json, test.json
 Log/               build.log, test/<ora>/ (log della prova, crash report, frame catturato)
 Report/            fattibilita.md, analisi.json
-Sorgente/          Makefile, game.c, compat.c, native.txt, patches.txt, ./rs, gen/, build/
-Framework/         collegamento a Recomp-Framework (traduttore e runtime)
+Sorgente/          Makefile, game.c, fix.c (correzioni di Claude), compat.c, native.txt, patches.txt, ./rs, gen/, build/
+Framework/         collegamento a Recomp-Framework (traduttore e runtime, originale, sola lettura)
 .claude/           permessi per Claude Code
 ```
 
@@ -72,7 +74,7 @@ La cartella è un repository git: ogni modifica di Claude si può vedere e annul
 app/          l'app SwiftUI (Package.swift, Sources/RecompStudio/, Resources/: Info.plist e icona)
 engine/       il motore Python: analisi, progetto, build, prove, errori, pacchetto per Claude
 scripts/      build_app.sh, make_dmg.sh, bundle_python.sh, bundle_framework.sh
-scripts/install/   installazione degli strumenti (usata dalla Configurazione) e patch al framework
+scripts/install/   installazione degli strumenti (usata dalla Configurazione)
 tests/        fixture/ (gioco di esempio per la prova dell'interfaccia), experiments/ (giochi open source)
 docs/         screenshot e documentazione tecnica
 .github/workflows/  app.yml (app, .dmg, Release), experiments.yml (giochi open source, avvio manuale)

@@ -44,7 +44,7 @@ enum Requirements {
                         },
                         install: Engine.installCommand("python")),
             Requirement(id: "framework", title: "Recomp-Framework",
-                        detail: "Il traduttore e il runtime, in \(fw.path)" + (Engine.resources.map { Paths.exists($0.appendingPathComponent("Recomp-Framework.bundle").path) } == true ? " (incluso nell'app, aggiornato quando c'è rete)." : "."),
+                        detail: "Il traduttore e il runtime, in \(fw.path)" + (Engine.resources.map { Paths.exists($0.appendingPathComponent("Recomp-Framework.bundle").path) } == true ? ": l'originale, senza modifiche (incluso nell'app, aggiornato quando c'è rete)." : "."),
                         need: .always,
                         check: {
                             guard Paths.frameworkReady else { return (false, "da scaricare") }

@@ -1,6 +1,6 @@
 name: Recomp Studio (macOS app)
 
-# Builds the app with everything inside (engine, install scripts, a ready Python, the Recomp-Framework), checks that a
+# Builds the app with everything inside (engine, install scripts, a ready Python, the original Recomp-Framework), checks that a
 # fresh workspace installs from it without network, takes the screenshots of docs/, makes Recomp Studio.dmg and, on
 # main (or when started by hand with «release»), publishes it as a Release.
 on:
@@ -40,7 +40,10 @@ jobs:
           /bin/zsh "$R/tools/install/venv.sh"
           /bin/zsh "$R/tools/install/framework.sh"
           test -f $WS/Recomp-Framework/recomp.mk
-          git -C $WS/Recomp-Framework log --oneline -6
+          git -C $WS/Recomp-Framework log --oneline -3
+          # the framework is the original: nothing changed, nothing added
+          test -z "$(git -C $WS/Recomp-Framework status --porcelain)"
+          git -C $WS/Recomp-Framework diff --quiet origin/HEAD HEAD
           "$WS/venv/bin/python3" "$R/tools/rs_analyze.py" --help >/dev/null
 
       - name: Smoke test with a sample game (launch, screenshots)
